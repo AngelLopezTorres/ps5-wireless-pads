@@ -7,9 +7,9 @@ Every controller below has its own entry in the code, listed one by one.
 | ✅ | **Verified** on a real PS5 by a person |
 | 🧪 | **Supported, not yet tested**: you can use this controller on the PS5; the support is written and passes the simulator tests, but nobody has tried it on a console yet |
 
-**Today: 3 verified controllers, 60 more supported ids, plus the generic profile for any other Bluetooth HID gamepad.**
+**Today: 4 verified controllers, 60 more supported ids, plus the generic profile for any other Bluetooth HID gamepad.**
 
-DualShock 4 v2, DualShock 4 v1 and Xbox Series X|S (Bluetooth LE) verified on PS5 firmware 10.20.
+DualShock 4 v2, DualShock 4 v1 and Xbox Series X|S (Bluetooth LE) verified on PS5 firmware 10.20; Nintendo Switch 2 Pro Controller (Bluetooth LE) verified on PS5 firmware 13.60.
 
 ## Sony DualShock 4 family
 
@@ -52,12 +52,13 @@ Bluetooth LE models need Secure Connections pairing; whether the PS5's chip supp
 | USB id | Controller | Status |
 |---|---|---|
 | `057e:2009` | Nintendo Switch Pro Controller (and pads that emulate it) | 🧪 |
+| `057e:2069` | Nintendo Switch 2 Pro Controller (Bluetooth LE) | ✅ Verified (PS5 FW 13.60) |
 | `057e:2017` | Nintendo Switch Online SNES controller | 🧪 |
 | `057e:2019` | Nintendo Switch Online N64 controller | 🧪 |
 | `057e:201a` | Nintendo Switch Online Mega Drive / Genesis controller | 🧪 |
 | `057e:201e` | Nintendo Switch Online Mega Drive / Genesis controller (2nd id) | 🧪 |
 
-Rumble is not done yet for these.
+Rumble is supported on the Switch 2 Pro Controller (HD rumble); Switch 1 pads do not have rumble yet.
 
 ## Third-party pads with a built-in mapping
 

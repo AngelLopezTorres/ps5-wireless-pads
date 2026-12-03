@@ -726,7 +726,7 @@ static int send_report(host_t *h, link_t *l, unsigned char *buf, int n)
     return l2_send(h, l, l->intr.dcid, buf, n + 1);
 }
 
-static int send_output(host_t *h, link_t *l)
+int send_output(host_t *h, link_t *l)
 {
     unsigned char buf[128];
     int n;
@@ -1323,6 +1323,19 @@ int host_set_output(host_t *h, int slot, const pad_output *out)
     l = &h->links[slot];
     if (!l->used || !l->ready) return 0;
     l->out = *out;
+    return send_output(h, l);
+}
+
+int host_set_rumble(host_t *h, int slot, uint8_t strong, uint8_t weak)
+{
+    link_t *l;
+
+    if (slot < 0 || slot >= HOST_MAX_PADS) return 0;
+    l = &h->links[slot];
+    if (!l->used || !l->ready || l->rumble_until) return 0;
+    l->out.strong = strong;
+    l->out.weak = weak;
+    l->out.pulse_10ms = 0;
     return send_output(h, l);
 }
 

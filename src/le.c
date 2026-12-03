@@ -33,6 +33,8 @@
 #define OP_LE_CREATE_CONN_CANCEL 0x200E
 #define OP_LE_CONN_UPDATE        0x2013
 #define OP_LE_START_ENCRYPTION   0x2019
+#define OP_LE_SET_DATA_LENGTH    0x2022
+#define OP_LE_WRITE_DEF_DATA_LEN 0x2024
 #define OP_LE_READ_LOCAL_P256    0x2025
 #define OP_LE_GENERATE_DHKEY     0x2026
 
@@ -66,7 +68,8 @@ enum {
 
 /* GATT discovery. */
 enum {
-    G_IDLE, G_MTU, G_PNP, G_SVC, G_CHARS, G_DESCS, G_REFS, G_MAP, G_CCCD, G_DONE, G_FAILED,
+    G_IDLE, G_MTU, G_PNP, G_SVC, G_CHARS, G_DESCS, G_REFS, G_MAP, G_CCCD,
+    G_SW2_RSP_CCCD, G_SW2_INIT, G_SW2_RATE, G_SW2_IN_CCCD, G_SW2_RSP_OFF, G_DONE, G_FAILED,
 };
 
 #define UUID_HID_SERVICE    0x1812
@@ -78,7 +81,61 @@ enum {
 #define UUID_REPORT         0x2A4D
 #define UUID_PNP_ID         0x2A50
 
-#define OUR_MTU             185
+/* Nintendo Switch 2 BLE: manufacturer data company id 0x0553, custom 128-bit
+ * GATT characteristics (stored LSB-first as sent on the wire). */
+#define SW2_COMPANY_ID      0x0553
+#define SW2_VID             0x057E
+#define SW2_PID_PRO2        0x2069
+
+enum {
+    SW2_ROLE_NONE,
+    SW2_ROLE_IN_PRO2,       /* 7492866c-ec3e-4619-8258-32755ffcc0f8 (Report 0x09) */
+    SW2_ROLE_IN_PRO2_AUD,   /* 7492866c-ec3e-4619-8258-32755ffcc0f9 (Report 0x09 + audio) */
+    SW2_ROLE_IN_COMMON,     /* ab7de9be-89fe-49ad-828f-118f09df7fd2 (Report 0x05) */
+    SW2_ROLE_RSP,           /* c765a961-d9d8-4d36-a20a-5315b111836a (command response) */
+    SW2_ROLE_CMD,           /* 649d4ac9-8eb7-4e6c-af44-1ea54fe5f005 (command write) */
+    SW2_ROLE_OUT,           /* cc483f51-9258-427d-a939-630c31f72b05 (HD rumble output) */
+};
+
+static const uint8_t k_sw2_uuid_in_pro2[16] = {
+    0xF8, 0xC0, 0xFC, 0x5F, 0x75, 0x32, 0x58, 0x82, 0x19, 0x46, 0x3E, 0xEC, 0x6C, 0x86, 0x92, 0x74,
+};
+static const uint8_t k_sw2_uuid_in_pro2_aud[16] = {
+    0xF9, 0xC0, 0xFC, 0x5F, 0x75, 0x32, 0x58, 0x82, 0x19, 0x46, 0x3E, 0xEC, 0x6C, 0x86, 0x92, 0x74,
+};
+static const uint8_t k_sw2_uuid_in_common[16] = {
+    0xD2, 0x7F, 0xDF, 0x09, 0x8F, 0x11, 0x8F, 0x82, 0xAD, 0x49, 0xFE, 0x89, 0xBE, 0xE9, 0x7D, 0xAB,
+};
+static const uint8_t k_sw2_uuid_cmd[16] = {
+    0x05, 0xF0, 0xE5, 0x4F, 0xA5, 0x1E, 0x44, 0xAF, 0x6C, 0x4E, 0xB7, 0x8E, 0xC9, 0x4A, 0x9D, 0x64,
+};
+static const uint8_t k_sw2_uuid_rsp[16] = {
+    0x6A, 0x83, 0x11, 0xB1, 0x15, 0x53, 0x0A, 0xA2, 0x36, 0x4D, 0xD8, 0xD9, 0x61, 0xA9, 0x65, 0xC7,
+};
+static const uint8_t k_sw2_uuid_out_pro2[16] = {
+    0x05, 0x2B, 0xF7, 0x31, 0x0C, 0x63, 0x39, 0xA9, 0x7D, 0x42, 0x58, 0x92, 0x51, 0x3F, 0x48, 0xCC,
+};
+static const uint8_t k_sw2_uuid_rate_desc[16] = {
+    0xCB, 0x6E, 0x48, 0x80, 0xDF, 0x95, 0x57, 0x95, 0xEE, 0x4D, 0x24, 0x5A, 0x10, 0x55, 0x9D, 0x67,
+};
+
+static int is_sw2_ids(uint16_t vid, uint16_t pid)
+{
+    return vid == SW2_VID && pid == SW2_PID_PRO2;
+}
+
+static int sw2_char_role(const uint8_t uuid[16])
+{
+    if (memcmp(uuid, k_sw2_uuid_in_pro2, 16) == 0) return SW2_ROLE_IN_PRO2;
+    if (memcmp(uuid, k_sw2_uuid_in_pro2_aud, 16) == 0) return SW2_ROLE_IN_PRO2_AUD;
+    if (memcmp(uuid, k_sw2_uuid_in_common, 16) == 0) return SW2_ROLE_IN_COMMON;
+    if (memcmp(uuid, k_sw2_uuid_rsp, 16) == 0) return SW2_ROLE_RSP;
+    if (memcmp(uuid, k_sw2_uuid_cmd, 16) == 0) return SW2_ROLE_CMD;
+    if (memcmp(uuid, k_sw2_uuid_out_pro2, 16) == 0) return SW2_ROLE_OUT;
+    return SW2_ROLE_NONE;
+}
+
+#define OUR_MTU             247
 
 #define T_LE_CONNECT     8000   /* LE Create Connection to Connection Complete */
 #define T_LE_SCAN_OFF     300   /* scan disable answered, or taken as done */
@@ -95,6 +152,7 @@ static const long k_le_backoff[LE_RETRIES] = { 300, 800, 1500 };
 #define T_KEYS           3000   /* the pad's keys after encryption */
 #define T_ATT_RESEND     1500
 #define ATT_TRIES           4
+#define T_SW2_CMD         400
 #define T_SCAN_REFRESH   5000
 #define T_SETUP         30000
 
@@ -195,6 +253,10 @@ void le_setup(host_t *h)
         log_line("le: %d LE buffers of %u bytes", h->lep.max, h->le_mtu);
     }
     hci_sync(h, OP_LE_SET_SCAN_PARAMS, scan, 7);
+    {   /* Request 251-byte LE Data Length so 63-byte reports fit unfragmented. */
+        static const uint8_t dlen[4] = { 0xFB, 0x00, 0x48, 0x08 };
+        send_cmd(h, OP_LE_WRITE_DEF_DATA_LEN, dlen, 4);
+    }
     /* Answered by an LE event; without it, pairing falls back to legacy. */
     send_cmd(h, OP_LE_READ_LOCAL_P256, NULL, 0);
 }
@@ -355,7 +417,7 @@ static void le_create(host_t *h, link_t *l, long now)
     put16(p + 13, 6);                   /* interval 7.5 .. 15 ms */
     put16(p + 15, 12);
     put16(p + 17, 0);                   /* no latency */
-    put16(p + 19, 200);                 /* supervision timeout 2 s */
+    put16(p + 19, 400);                 /* supervision timeout 4 s */
     put16(p + 21, 0);
     put16(p + 23, 0);
     send_cmd(h, OP_LE_CREATE_CONN, p, 25);
@@ -364,7 +426,8 @@ static void le_create(host_t *h, link_t *l, long now)
     l->t_create = now;
 }
 
-static void le_connect(host_t *h, uint8_t type, const uint8_t *addr, db_rec *bond)
+static void le_connect(host_t *h, uint8_t type, const uint8_t *addr, db_rec *bond,
+                       uint16_t sw2_vid, uint16_t sw2_pid)
 {
     long now = now_ms();
     link_t *l = link_new(h, addr);
@@ -380,9 +443,16 @@ static void le_connect(host_t *h, uint8_t type, const uint8_t *addr, db_rec *bon
             l->vid = bond->vid;
             l->pid = bond->pid;
             l->ids_known = 1;
+            if (is_sw2_ids(bond->vid, bond->pid)) l->le_s.sw2 = 1;
         }
     } else {
         l->pairing = 1;
+        if (is_sw2_ids(sw2_vid, sw2_pid)) {
+            l->le_s.sw2 = 1;
+            l->vid = sw2_vid;
+            l->pid = sw2_pid;
+            l->ids_known = 1;
+        }
     }
     l->le_s.ctries = 1;
     le_hold(h, addr, now + T_LE_ADDR_GAP);
@@ -513,11 +583,37 @@ static int looks_like_gamepad(const uint8_t *d, int n)
     return appearance || (hid && named);
 }
 
+/* Nintendo Switch 2 manufacturer data (AD type 0xFF):
+ *   [0..1] company id 0x0553  [2..4] 01 00 03  [5..6] VID  [7..8] PID */
+static int parse_switch2_advert(const uint8_t *d, int n, uint16_t *vid, uint16_t *pid)
+{
+    int i = 0;
+
+    while (i + 1 < n) {
+        int len = d[i], type;
+        const uint8_t *v = d + i + 2;
+        if (len == 0 || i + 1 + len > n) break;
+        type = d[i + 1];
+        if (type == 0xFF && len >= 10 && le16(v) == SW2_COMPANY_ID) {
+            uint16_t sv = (uint16_t)le16(v + 5);
+            uint16_t sp = (uint16_t)le16(v + 7);
+            if (is_sw2_ids(sv, sp)) {
+                *vid = sv;
+                *pid = sp;
+                return 1;
+            }
+        }
+        i += 1 + len;
+    }
+    return 0;
+}
+
 static void on_advert(host_t *h, const uint8_t *r, int n)
 {
     uint8_t evtype, type, dlen;
     const uint8_t *addr, *data;
     db_rec *bond;
+    uint16_t sw2_vid = 0, sw2_pid = 0;
     int i;
 
     if (n < 10) return;
@@ -536,10 +632,15 @@ static void on_advert(host_t *h, const uint8_t *r, int n)
         for (i = 0; i < HOST_MAX_PADS; i++)
             if (h->links[i].used && h->links[i].le &&
                 memcmp(link_id_addr(&h->links[i]), bond->addr, 6) == 0) return;
-        le_connect(h, type, addr, bond);
-    } else if (now_ms() < h->pair_until && looks_like_gamepad(data, dlen)) {
-        log_line("found LE gamepad %s", addr_str(addr));
-        le_connect(h, type, addr, NULL);
+        le_connect(h, type, addr, bond, 0, 0);
+    } else if (now_ms() < h->pair_until) {
+        if (parse_switch2_advert(data, dlen, &sw2_vid, &sw2_pid)) {
+            log_line("found Switch 2 Pro Controller %s", addr_str(addr));
+            le_connect(h, type, addr, NULL, sw2_vid, sw2_pid);
+        } else if (looks_like_gamepad(data, dlen)) {
+            log_line("found LE gamepad %s", addr_str(addr));
+            le_connect(h, type, addr, NULL, 0, 0);
+        }
     }
 }
 
@@ -611,10 +712,23 @@ void le_on_meta(host_t *h, const unsigned char *ev, int len)
         else
             log_line("le pad %s: connected, handle %#05x", addr_str(l->addr), l->handle);
         l->le_s.cstate = LC_NONE;
+        if (l->le_s.sw2) {
+            uint8_t dl[6];
+            put16(dl, l->handle);
+            put16(dl + 2, 251);
+            put16(dl + 4, 2120);
+            send_cmd(h, OP_LE_SET_DATA_LENGTH, dl, 6);
+        }
         break;
 
     case 0x02:  /* Advertising Report: one report per event, in practice */
         if (len >= 3 && ev[1] >= 1) on_advert(h, ev + 2, len - 2);
+        break;
+
+    case 0x07:  /* Data Length Change */
+        if (len >= 11)
+            log_line("le: data length handle %#05x tx=%u rx=%u",
+                     le16(ev + 1) & 0x0FFF, le16(ev + 3), le16(ev + 7));
         break;
 
     case 0x08:  /* Read Local P-256 Public Key Complete */
@@ -760,12 +874,31 @@ static void smp_step(host_t *h, link_t *l, long now)
     if (now - e->t_smp > T_SMP_STEP) smp_fail(h, l, 0x08, "timed out");
 }
 
+static void sw2_bond_save(host_t *h, link_t *l)
+{
+    le_link *e = &l->le_s;
+    db_rec *d;
+
+    memcpy(e->id_addr, l->addr, 6);
+    e->id_type = e->addr_type;
+    d = db_put(h, l->addr);
+    d->le = 1;
+    d->addr_type = e->addr_type;
+    d->has_irk = 0;
+    d->vid = l->vid;
+    d->pid = l->pid;
+    db_save(h);
+    e->bonded = 1;
+    e->smp = SMP_DONE;
+    log_line("le pad %s: Switch 2 controller saved", addr_str(l->addr));
+}
+
 static void on_smp(host_t *h, link_t *l, const uint8_t *d, int n)
 {
     le_link *e = &l->le_s;
     uint8_t v[16];
 
-    if (n < 1) return;
+    if (e->sw2 || n < 1) return;
     switch (d[0]) {
     case SMP_PAIRING_RSP:
         if (e->smp != SMP_WAIT_RSP || n < 7) break;
@@ -926,18 +1059,38 @@ static int is_input_report(const gatt_char *c)
     return c->uuid == UUID_REPORT && (c->rtype == 1 || (!c->ref && (c->props & 0x10)));
 }
 
+static int sw2_wants_notify(const le_link *e, const gatt_char *c)
+{
+    return (e->sw2_in_val && c->value == e->sw2_in_val) ||
+           (e->sw2_rsp_val && c->value == e->sw2_rsp_val);
+}
+
 /* The next characteristic from index `from` that `want` accepts, or -1. */
-static int next_char(le_link *e, int from, int (*want)(const gatt_char *))
+static int next_char(le_link *e, int from, int (*want)(const le_link *, const gatt_char *))
 {
     int i;
 
-    for (i = from; i < e->nch; i++) if (want(&e->ch[i])) return i;
+    for (i = from; i < e->nch; i++) if (want(e, &e->ch[i])) return i;
     return -1;
 }
 
-static int wants_descs(const gatt_char *c) { return c->uuid == UUID_REPORT && c->value < c->end; }
-static int wants_ref(const gatt_char *c) { return c->uuid == UUID_REPORT && c->ref; }
-static int wants_cccd(const gatt_char *c) { return is_input_report(c) && c->cccd; }
+static int wants_descs(const le_link *e, const gatt_char *c)
+{
+    if (e->sw2) return sw2_wants_notify(e, c) && c->value < c->end;
+    return c->uuid == UUID_REPORT && c->value < c->end;
+}
+
+static int wants_ref(const le_link *e, const gatt_char *c)
+{
+    (void)e;
+    return c->uuid == UUID_REPORT && c->ref;
+}
+
+static int wants_cccd(const le_link *e, const gatt_char *c)
+{
+    if (e->sw2) return sw2_wants_notify(e, c) && c->cccd;
+    return is_input_report(c) && c->cccd;
+}
 
 static void read_by_type(host_t *h, link_t *l, uint16_t start, uint16_t end, uint16_t uuid)
 {
@@ -957,6 +1110,110 @@ static void read_handle(host_t *h, link_t *l, uint16_t handle)
     q[0] = 0x0A;
     put16(q + 1, handle);
     att_send(h, l, q, 3);
+}
+
+/* Sends one Switch 2 0x91 command via ATT Write Command to sw2_cmd_val. */
+static int sw2_send_cmd(host_t *h, link_t *l, uint8_t cmd, uint8_t sub,
+                        const uint8_t *data, int dlen)
+{
+    le_link *e = &l->le_s;
+    uint8_t q[48];
+
+    if (!e->sw2_cmd_val || 11 + dlen > (int)sizeof q) return 0;
+    q[0] = 0x52;                                /* ATT Write Command */
+    put16(q + 1, e->sw2_cmd_val);
+    q[3] = cmd;
+    q[4] = 0x91;
+    q[5] = 0x01;                                /* Bluetooth LE transport */
+    q[6] = sub;
+    q[7] = 0x00;
+    q[8] = (uint8_t)dlen;
+    q[9] = 0x00;
+    q[10] = 0x00;
+    if (dlen > 0) memcpy(q + 11, data, (size_t)dlen);
+    if (!l2_send(h, l, CID_ATT, q, 11 + dlen)) return 0;
+    e->sw2_cmd_wait = 1;
+    e->t_sw2_cmd = now_ms();
+    return 1;
+}
+
+static void gatt_go(host_t *h, link_t *l, int state);
+
+/* Steps through Switch 2 BLE initialisation: optional 0x15 bonding when
+ * pairing, then player LEDs, connect chime, and feature flags (0x07). */
+static void sw2_init_step(host_t *h, link_t *l)
+{
+    static const uint8_t k_ltk1[17] = {
+        0x00, 0xEA, 0xBD, 0x47, 0x13, 0x89, 0x35, 0x42,
+        0xC6, 0x79, 0xEE, 0x07, 0xF2, 0x53, 0x2C, 0x6C, 0x31,
+    };
+    static const uint8_t k_ltk2[17] = {
+        0x00, 0x40, 0xB0, 0x8A, 0x5F, 0xCD, 0x1F, 0x9B,
+        0x41, 0x12, 0x5C, 0xAC, 0xC6, 0x3F, 0x38, 0xA0, 0x73,
+    };
+    static const uint8_t k_leds[4] = { 0x01, 0x03, 0x07, 0x0F };
+    le_link *e = &l->le_s;
+    uint8_t d[16];
+    int sent = 0;
+
+    e->sw2_cmd_wait = 0;
+    if (!e->sw2_cmd_val) {
+        gatt_go(h, l, G_SW2_IN_CCCD);
+        return;
+    }
+    if (!l->pairing && e->sw2_init_step < 4) e->sw2_init_step = 4;
+
+    switch (e->sw2_init_step) {
+    case 0:                                     /* bond: set host MAC */
+        d[0] = 0x00;
+        d[1] = 0x02;
+        memcpy(d + 2, h->bdaddr, 6);
+        memcpy(d + 8, h->bdaddr, 6);
+        sent = sw2_send_cmd(h, l, 0x15, 0x01, d, 14);
+        break;
+    case 1:                                     /* bond: LTK part 1 */
+        sent = sw2_send_cmd(h, l, 0x15, 0x04, k_ltk1, 17);
+        break;
+    case 2:                                     /* bond: LTK part 2 */
+        sent = sw2_send_cmd(h, l, 0x15, 0x02, k_ltk2, 17);
+        break;
+    case 3:                                     /* bond: commit */
+        d[0] = 0x00;
+        sent = sw2_send_cmd(h, l, 0x15, 0x03, d, 1);
+        break;
+    case 4:                                     /* read controller info (0x13000) */
+        {
+            static const uint8_t rd_info[8] = {
+                0x40, 0x7E, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00,
+            };
+            sent = sw2_send_cmd(h, l, 0x02, 0x04, rd_info, 8);
+        }
+        break;
+    case 5:                                     /* player LEDs */
+        memset(d, 0, 8);
+        d[0] = k_leds[l->out.player >= 1 && l->out.player <= 4 ? l->out.player - 1 : 0];
+        sent = sw2_send_cmd(h, l, 0x09, 0x07, d, 8);
+        break;
+    case 6:                                     /* soft connection click */
+        memset(d, 0, 4);
+        d[0] = 0x03;
+        sent = sw2_send_cmd(h, l, 0x0A, 0x02, d, 4);
+        break;
+    case 7:                                     /* feature mask: buttons+sticks+IMU+rumble */
+        memset(d, 0, 4);
+        d[0] = 0x2F;
+        sent = sw2_send_cmd(h, l, 0x0C, 0x02, d, 4);
+        break;
+    case 8:                                     /* feature enable */
+        memset(d, 0, 4);
+        d[0] = 0x2F;
+        sent = sw2_send_cmd(h, l, 0x0C, 0x04, d, 4);
+        break;
+    default:
+        gatt_go(h, l, G_SW2_RATE);
+        return;
+    }
+    if (sent) e->sw2_init_step++;
 }
 
 /* Moves to `state`, sending its first request. */
@@ -994,13 +1251,62 @@ static void gatt_go(host_t *h, link_t *l, int state)
         i = next_char(e, e->idx, wants_descs);
         if (i < 0) {
             e->idx = 0;
-            gatt_go(h, l, G_REFS);
+            gatt_go(h, l, e->sw2 ? G_SW2_RSP_CCCD : G_REFS);
             break;
         }
         e->idx = i;
         q[0] = 0x04;
         put16(q + 1, (uint16_t)(e->ch[i].value + 1));
         put16(q + 3, e->ch[i].end);
+        att_send(h, l, q, 5);
+        break;
+    case G_SW2_RSP_CCCD:
+        if (!e->sw2_rsp_cccd) {
+            e->sw2_init_step = 0;
+            gatt_go(h, l, G_SW2_INIT);
+            break;
+        }
+        q[0] = 0x12;
+        put16(q + 1, e->sw2_rsp_cccd);
+        q[3] = 0x01;
+        q[4] = 0x00;
+        att_send(h, l, q, 5);
+        break;
+    case G_SW2_INIT:
+        sw2_init_step(h, l);
+        break;
+    case G_SW2_RATE:
+        if (!e->sw2_rate_desc) {
+            gatt_go(h, l, G_SW2_IN_CCCD);
+            break;
+        }
+        q[0] = 0x12;
+        put16(q + 1, e->sw2_rate_desc);
+        q[3] = 0x85;
+        q[4] = 0x00;
+        att_send(h, l, q, 5);
+        break;
+    case G_SW2_IN_CCCD:
+        if (!e->sw2_in_cccd) {
+            gatt_go(h, l, G_SW2_RSP_OFF);
+            break;
+        }
+        q[0] = 0x12;
+        put16(q + 1, e->sw2_in_cccd);
+        q[3] = 0x01;
+        q[4] = 0x00;
+        att_send(h, l, q, 5);
+        break;
+    case G_SW2_RSP_OFF:
+        if (!e->sw2_rsp_cccd) {
+            e->gatt = G_DONE;
+            if (!e->bonded) sw2_bond_save(h, l);
+            break;
+        }
+        q[0] = 0x12;
+        put16(q + 1, e->sw2_rsp_cccd);
+        q[3] = 0x00;
+        q[4] = 0x00;
         att_send(h, l, q, 5);
         break;
     case G_REFS:
@@ -1037,6 +1343,7 @@ static void gatt_go(host_t *h, link_t *l, int state)
         i = next_char(e, e->idx, wants_cccd);
         if (i < 0) {
             e->gatt = G_DONE;
+            if (e->sw2 && !e->bonded) sw2_bond_save(h, l);
             break;
         }
         e->idx = i;
@@ -1066,6 +1373,25 @@ static void chars_done(host_t *h, link_t *l)
     le_link *e = &l->le_s;
     int i;
 
+    if (e->sw2) {
+        for (i = 0; i < e->nch; i++) {
+            if (!e->ch[i].end)
+                e->ch[i].end = (uint16_t)(e->ch[i].value < 0xFFFB ? e->ch[i].value + 4 : 0xFFFF);
+        }
+        if (!e->sw2_in_val) {
+            link_disconnect(h, l, "no Switch 2 input characteristic");
+            e->gatt = G_FAILED;
+            return;
+        }
+        log_line("le pad %s: Switch 2 handles in=%#06x (rid %#04x) cmd=%#06x rsp=%#06x out=%#06x",
+                 addr_str(l->addr), e->sw2_in_val, e->sw2_in_rid,
+                 e->sw2_cmd_val, e->sw2_rsp_val, e->sw2_out_val);
+        choose_profile(l);
+        e->idx = 0;
+        gatt_go(h, l, G_DESCS);
+        return;
+    }
+
     for (i = 0; i < e->nch; i++) {
         e->ch[i].end = (uint16_t)(i + 1 < e->nch ? e->ch[i + 1].decl - 1 : e->svc_end);
         if (e->ch[i].uuid == UUID_REPORT_MAP) e->map_handle = e->ch[i].value;
@@ -1073,6 +1399,40 @@ static void chars_done(host_t *h, link_t *l)
     choose_profile(l);
     e->idx = 0;
     gatt_go(h, l, G_DESCS);
+}
+
+/* Records one Switch 2 128-bit characteristic, keeping the highest-priority
+ * input stream (Common 0x05 > Pro Controller 2 0x09 > 0x09+audio). */
+static void sw2_record_char(le_link *e, uint16_t decl, uint8_t props, uint16_t val,
+                            const uint8_t uuid[16])
+{
+    int role = sw2_char_role(uuid), prio = 0, store = 0;
+    uint8_t rid = 0;
+
+    if (role == SW2_ROLE_NONE) return;
+    switch (role) {
+    case SW2_ROLE_IN_COMMON:   prio = 3; rid = 0x05; store = 1; break;
+    case SW2_ROLE_IN_PRO2:     prio = 2; rid = 0x09; store = 1; break;
+    case SW2_ROLE_IN_PRO2_AUD: prio = 1; rid = 0x09; store = 1; break;
+    case SW2_ROLE_RSP:         e->sw2_rsp_val = val; store = 1; break;
+    case SW2_ROLE_CMD:         e->sw2_cmd_val = val; break;
+    case SW2_ROLE_OUT:         if (!e->sw2_out_val) e->sw2_out_val = val; break;
+    default: break;
+    }
+    if (prio > e->sw2_in_prio) {
+        e->sw2_in_prio = prio;
+        e->sw2_in_val = val;
+        e->sw2_in_rid = rid;
+    }
+    if (store && e->nch < LE_MAX_CHARS) {
+        gatt_char *c = &e->ch[e->nch++];
+        memset(c, 0, sizeof *c);
+        c->decl = decl;
+        c->props = props;
+        c->value = val;
+        c->rid = rid;
+        c->rtype = (uint8_t)role;
+    }
 }
 
 /* A response to our pending request. */
@@ -1091,7 +1451,15 @@ static void on_att_response(host_t *h, link_t *l, const uint8_t *d, int n)
             unsigned m = le16(d + 1);
             e->mtu = (uint16_t)(m < OUR_MTU ? (m < 23 ? 23 : m) : OUR_MTU);
         }
-        gatt_go(h, l, l->ids_known ? G_SVC : G_PNP);
+        if (e->sw2) {
+            e->svc_start = 0x0001;
+            e->svc_end = 0xFFFF;
+            e->cursor = 0x0001;
+            e->nch = 0;
+            gatt_go(h, l, G_CHARS);
+        } else {
+            gatt_go(h, l, l->ids_known ? G_SVC : G_PNP);
+        }
         break;
 
     case G_PNP:
@@ -1131,24 +1499,35 @@ static void on_att_response(host_t *h, link_t *l, const uint8_t *d, int n)
             break;
         }
         {
-            int len = d[1];
+            int len = d[1], got = 0;
             uint16_t last = e->cursor;
             if (len < 7) {
                 chars_done(h, l);
                 break;
             }
             for (i = 2; i + len <= n; i += len) {
-                gatt_char *c;
-                last = (uint16_t)le16(d + i);
-                if (e->nch == LE_MAX_CHARS) break;
-                c = &e->ch[e->nch++];
-                memset(c, 0, sizeof *c);
-                c->decl = last;
-                c->props = d[i + 2];
-                c->value = (uint16_t)le16(d + i + 3);
-                c->uuid = len == 7 ? (uint16_t)le16(d + i + 5) : 0;
+                uint16_t decl = (uint16_t)le16(d + i);
+                uint8_t props = d[i + 2];
+                uint16_t val = (uint16_t)le16(d + i + 3);
+                last = decl;
+                got = 1;
+                if (e->sw2) {
+                    if (e->nch > 0 && !e->ch[e->nch - 1].end && decl > e->ch[e->nch - 1].value)
+                        e->ch[e->nch - 1].end = (uint16_t)(decl - 1);
+                    if (len == 21) sw2_record_char(e, decl, props, val, d + i + 5);
+                } else {
+                    gatt_char *c;
+                    if (e->nch == LE_MAX_CHARS) break;
+                    c = &e->ch[e->nch++];
+                    memset(c, 0, sizeof *c);
+                    c->decl = decl;
+                    c->props = props;
+                    c->value = val;
+                    c->uuid = len == 7 ? (uint16_t)le16(d + i + 5) : 0;
+                }
             }
-            if (last >= e->svc_end || e->nch == LE_MAX_CHARS) {
+            if (!got || last < e->cursor || last >= e->svc_end ||
+                (!e->sw2 && e->nch == LE_MAX_CHARS)) {
                 chars_done(h, l);
             } else {
                 e->cursor = (uint16_t)(last + 1);
@@ -1158,16 +1537,64 @@ static void on_att_response(host_t *h, link_t *l, const uint8_t *d, int n)
         break;
 
     case G_DESCS:
-        if (!err && n >= 2 && d[1] == 1) {          /* handle + 16-bit uuid pairs */
+        if (!err && n >= 2) {
             gatt_char *c = &e->ch[e->idx];
-            for (i = 2; i + 4 <= n; i += 4) {
-                uint16_t hd = (uint16_t)le16(d + i), u = (uint16_t)le16(d + i + 2);
-                if (u == UUID_REPORT_REF) c->ref = hd;
-                else if (u == UUID_CCCD) c->cccd = hd;
+            uint16_t last_hd = 0;
+            if (d[1] == 1) {                        /* handle + 16-bit uuid pairs */
+                for (i = 2; i + 4 <= n; i += 4) {
+                    uint16_t hd = (uint16_t)le16(d + i), u = (uint16_t)le16(d + i + 2);
+                    last_hd = hd;
+                    if (e->sw2 && (u == UUID_PRIMARY || u == UUID_CHAR_DECL)) break;
+                    if (u == UUID_REPORT_REF) c->ref = hd;
+                    else if (u == UUID_CCCD) {
+                        c->cccd = hd;
+                        if (e->sw2 && c->value == e->sw2_in_val) e->sw2_in_cccd = hd;
+                        if (e->sw2 && c->value == e->sw2_rsp_val) e->sw2_rsp_cccd = hd;
+                    }
+                }
+            } else if (e->sw2 && d[1] == 2) {       /* handle + 128-bit uuid pairs */
+                for (i = 2; i + 18 <= n; i += 18) {
+                    uint16_t hd = (uint16_t)le16(d + i);
+                    last_hd = hd;
+                    if (c->value == e->sw2_in_val &&
+                        memcmp(d + i + 2, k_sw2_uuid_rate_desc, 16) == 0)
+                        e->sw2_rate_desc = hd;
+                }
+            }
+            /* Switch 2 input char has a 128-bit descriptor right after 0x2902. */
+            if (e->sw2 && c->value == e->sw2_in_val && last_hd && last_hd < c->end && !e->sw2_rate_desc) {
+                uint8_t q[5];
+                q[0] = 0x04;
+                put16(q + 1, (uint16_t)(last_hd + 1));
+                put16(q + 3, c->end);
+                att_send(h, l, q, 5);
+                break;
             }
         }
         e->idx++;
         gatt_go(h, l, G_DESCS);
+        break;
+
+    case G_SW2_RSP_CCCD:
+        if (err) LE_DIAG(h, "le pad %s: Switch 2 cmd-rsp CCCD error %#04x", addr_str(l->addr), d[4]);
+        e->sw2_init_step = 0;
+        gatt_go(h, l, G_SW2_INIT);
+        break;
+
+    case G_SW2_RATE:
+        if (err) LE_DIAG(h, "le pad %s: Switch 2 rate desc error %#04x", addr_str(l->addr), d[4]);
+        gatt_go(h, l, G_SW2_IN_CCCD);
+        break;
+
+    case G_SW2_IN_CCCD:
+        if (err) LE_DIAG(h, "le pad %s: Switch 2 input CCCD error %#04x", addr_str(l->addr), d[4]);
+        gatt_go(h, l, G_SW2_RSP_OFF);
+        break;
+
+    case G_SW2_RSP_OFF:
+        if (err) LE_DIAG(h, "le pad %s: Switch 2 cmd-rsp off error %#04x", addr_str(l->addr), d[4]);
+        e->gatt = G_DONE;
+        if (!e->bonded) sw2_bond_save(h, l);
         break;
 
     case G_REFS:
@@ -1251,6 +1678,24 @@ static void on_att(host_t *h, link_t *l, const uint8_t *d, int n)
         }
         if (n < 3) return;
         hd = (uint16_t)le16(d + 1);
+        if (e->sw2) {
+            uint8_t rep[256];
+            if (hd == e->sw2_rsp_val && e->gatt == G_SW2_INIT && e->sw2_cmd_wait) {
+                sw2_init_step(h, l);
+                return;
+            }
+            for (i = 0; i < e->nch; i++) {
+                const gatt_char *c = &e->ch[i];
+                if (c->value != hd || !c->rid) continue;
+                if (n - 3 <= (int)sizeof rep - 1) {
+                    rep[0] = c->rid;
+                    memcpy(rep + 1, d + 3, (size_t)(n - 3));
+                    link_input(h, l, rep, n - 2);
+                }
+                return;
+            }
+            return;
+        }
         for (i = 0; i < e->nch; i++) {
             const gatt_char *c = &e->ch[i];
             uint8_t rep[256];
@@ -1315,6 +1760,14 @@ int le_send_report(host_t *h, link_t *l, const unsigned char *rep, int len)
     int i;
 
     if (len < 1 || len - 1 > (int)sizeof q - 3 || len - 1 > e->mtu - 3) return 0;
+    if (e->sw2) {
+        uint16_t hd = rep[0] == 0x01 ? e->sw2_cmd_val : rep[0] == 0x02 ? e->sw2_out_val : 0;
+        if (!hd) return 0;
+        q[0] = 0x52;                            /* write command */
+        put16(q + 1, hd);
+        memcpy(q + 3, rep + 1, (size_t)(len - 1));
+        return l2_send(h, l, CID_ATT, q, len + 2);
+    }
     for (i = 0; i < e->nch; i++) {
         const gatt_char *c = &e->ch[i];
         if (c->uuid != UUID_REPORT || c->rtype != 2 || c->rid != rep[0]) continue;
@@ -1373,7 +1826,7 @@ void le_step(host_t *h, link_t *l, long now)
         return;
     }
 
-    if (!l->enc_on) {
+    if (!e->sw2 && !l->enc_on) {
         if (e->bonded) {
             db_rec *r = link_db(h, l);
             if (!r) {
@@ -1397,6 +1850,8 @@ void le_step(host_t *h, link_t *l, long now)
     if (e->gatt == G_IDLE) {
         e->mtu = 23;
         gatt_go(h, l, G_MTU);
+    } else if (e->sw2 && e->gatt == G_SW2_INIT) {
+        if (!e->sw2_cmd_wait || now - e->t_sw2_cmd >= T_SW2_CMD) sw2_init_step(h, l);
     } else if (e->gatt != G_DONE && e->gatt != G_FAILED && e->req_len &&
                now - e->t_req > T_ATT_RESEND) {
         if (e->req_tries >= ATT_TRIES) {
@@ -1408,5 +1863,10 @@ void le_step(host_t *h, link_t *l, long now)
     }
 
     if (e->gatt == G_DONE && !l->ready && (e->smp == SMP_DONE || e->bonded)) link_ready(h, l);
-    if (l->ready) init_tick(h, l, now);
+    if (l->ready) {
+        init_tick(h, l, now);
+        if (l->prof->rumble_refresh_ms && (l->out.strong || l->out.weak) &&
+            now - l->t_out >= l->prof->rumble_refresh_ms)
+            send_output(h, l);
+    }
 }

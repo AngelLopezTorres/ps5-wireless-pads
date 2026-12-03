@@ -23,6 +23,50 @@ enum {
     H_LAST = H_INFO,
 };
 
+/* Switch 2 Pro Controller GATT handles. */
+enum {
+    HSW2_SVC1 = 0x0001, HSW2_EN_DECL = 0x0004, HSW2_EN = 0x0005,
+    HSW2_SVC2 = 0x0008,
+    HSW2_IN05_DECL = 0x0009, HSW2_IN05 = 0x000A, HSW2_IN05_CCCD = 0x000B, HSW2_IN05_RATE = 0x000C,
+    HSW2_IN09_DECL = 0x000D, HSW2_IN09 = 0x000E, HSW2_IN09_CCCD = 0x000F, HSW2_IN09_RATE = 0x0010,
+    HSW2_OUT_DECL  = 0x0011, HSW2_OUT  = 0x0012,
+    HSW2_CMD_DECL  = 0x0013, HSW2_CMD  = 0x0014,
+    HSW2_RSP_DECL  = 0x0019, HSW2_RSP  = 0x001A, HSW2_RSP_CCCD  = 0x001B,
+    HSW2_IN09A_DECL = 0x002D, HSW2_IN09A = 0x002E, HSW2_IN09A_CCCD = 0x002F,
+    HSW2_LAST = HSW2_IN09A_CCCD,
+};
+
+static const uint8_t k_sw2_svc1[16] = {
+    0x80, 0xD2, 0x6B, 0xF9, 0x56, 0x19, 0x51, 0x8F, 0x30, 0x4E, 0x64, 0x19, 0x5D, 0xAF, 0xC5, 0x00,
+};
+static const uint8_t k_sw2_en[16] = {
+    0x82, 0xD2, 0x6B, 0xF9, 0x56, 0x19, 0x51, 0x8F, 0x30, 0x4E, 0x64, 0x19, 0x5D, 0xAF, 0xC5, 0x00,
+};
+static const uint8_t k_sw2_svc2[16] = {
+    0xD0, 0x7F, 0xDF, 0x09, 0x8F, 0x11, 0x8F, 0x82, 0xAD, 0x49, 0xFE, 0x89, 0xBE, 0xE9, 0x7D, 0xAB,
+};
+static const uint8_t k_sw2_in05[16] = {
+    0xD2, 0x7F, 0xDF, 0x09, 0x8F, 0x11, 0x8F, 0x82, 0xAD, 0x49, 0xFE, 0x89, 0xBE, 0xE9, 0x7D, 0xAB,
+};
+static const uint8_t k_sw2_in09[16] = {
+    0xF8, 0xC0, 0xFC, 0x5F, 0x75, 0x32, 0x58, 0x82, 0x19, 0x46, 0x3E, 0xEC, 0x6C, 0x86, 0x92, 0x74,
+};
+static const uint8_t k_sw2_in09a[16] = {
+    0xF9, 0xC0, 0xFC, 0x5F, 0x75, 0x32, 0x58, 0x82, 0x19, 0x46, 0x3E, 0xEC, 0x6C, 0x86, 0x92, 0x74,
+};
+static const uint8_t k_sw2_out[16] = {
+    0x05, 0x2B, 0xF7, 0x31, 0x0C, 0x63, 0x39, 0xA9, 0x7D, 0x42, 0x58, 0x92, 0x51, 0x3F, 0x48, 0xCC,
+};
+static const uint8_t k_sw2_cmd[16] = {
+    0x05, 0xF0, 0xE5, 0x4F, 0xA5, 0x1E, 0x44, 0xAF, 0x6C, 0x4E, 0xB7, 0x8E, 0xC9, 0x4A, 0x9D, 0x64,
+};
+static const uint8_t k_sw2_rsp[16] = {
+    0x6A, 0x83, 0x11, 0xB1, 0x15, 0x53, 0x0A, 0xA2, 0x36, 0x4D, 0xD8, 0xD9, 0x61, 0xA9, 0x65, 0xC7,
+};
+static const uint8_t k_sw2_rate[16] = {
+    0xCB, 0x6E, 0x48, 0x80, 0xDF, 0x95, 0x57, 0x95, 0xEE, 0x4D, 0x24, 0x5A, 0x10, 0x55, 0x9D, 0x67,
+};
+
 struct sim_le {
     sim_le_pad pad;
     queue ev, acl;
@@ -46,7 +90,8 @@ struct sim_le {
     uint8_t bond_ltk[16], bond_rand[8];
     uint16_t bond_ediv;
 
-    uint16_t mtu, cccd;
+    uint16_t mtu, cccd, sw2_rsp_cccd, sw2_in_handle;
+    int sw2_enabled;
     int outputs, blob_reads, creates, cancels;
     uint8_t last_out[64];
     int last_out_len;
@@ -236,6 +281,11 @@ static void on_smp(sim_le_t *s, const uint8_t *d, int n)
 {
     uint8_t v[16];
 
+    if (s->pad.sw2) {
+        s->error = "SMP sent to Switch 2 controller";
+        return;
+    }
+
     switch (d[0]) {
     case 0x01:                          /* pairing request */
         if (n < 7) return;
@@ -367,9 +417,79 @@ static void distribute_keys(sim_le_t *s)
 
 /* ---- GATT server ---------------------------------------------------------- */
 
+static int sw2_char_decl(uint8_t *p, uint8_t props, uint16_t val, const uint8_t uuid[16])
+{
+    p[0] = props;
+    put16(p + 1, val);
+    memcpy(p + 3, uuid, 16);
+    return 19;
+}
+
+static int sw2_attr_value(sim_le_t *s, uint16_t h, uint8_t *out, uint16_t *type)
+{
+    switch (h) {
+    case HSW2_SVC1:
+        if (s->pad.sw2_variant != 0) return -1;
+        *type = 0x2800; memcpy(out, k_sw2_svc1, 16); return 16;
+    case HSW2_EN_DECL:
+        if (s->pad.sw2_variant != 0) return -1;
+        *type = 0x2803; return sw2_char_decl(out, 0x08, HSW2_EN, k_sw2_en);
+    case HSW2_EN:
+        if (s->pad.sw2_variant != 0) return -1;
+        *type = 0; out[0] = (uint8_t)s->sw2_enabled; out[1] = 0; return 2;
+    case HSW2_SVC2:
+        *type = 0x2800; memcpy(out, k_sw2_svc2, 16); return 16;
+    case HSW2_IN05_DECL:
+        if (s->pad.sw2_variant != 0) return -1;
+        *type = 0x2803; return sw2_char_decl(out, 0x12, HSW2_IN05, k_sw2_in05);
+    case HSW2_IN05:
+        if (s->pad.sw2_variant != 0) return -1;
+        *type = 0; memcpy(out, s->pad.report, (size_t)s->pad.report_len); return s->pad.report_len;
+    case HSW2_IN05_CCCD:
+        if (s->pad.sw2_variant != 0) return -1;
+        *type = 0x2902; put16(out, s->sw2_in_handle == HSW2_IN05 ? s->cccd : 0); return 2;
+    case HSW2_IN09_DECL:
+        if (s->pad.sw2_variant == 1) return -1;
+        *type = 0x2803; return sw2_char_decl(out, 0x12, HSW2_IN09, k_sw2_in09);
+    case HSW2_IN09:
+        if (s->pad.sw2_variant == 1) return -1;
+        *type = 0; memcpy(out, s->pad.report, (size_t)s->pad.report_len); return s->pad.report_len;
+    case HSW2_IN09_CCCD:
+        if (s->pad.sw2_variant == 1) return -1;
+        *type = 0x2902; put16(out, s->sw2_in_handle == HSW2_IN09 ? s->cccd : 0); return 2;
+    case HSW2_OUT_DECL:
+        *type = 0x2803; return sw2_char_decl(out, 0x04, HSW2_OUT, k_sw2_out);
+    case HSW2_OUT:
+        *type = 0; memset(out, 0, 16); return 16;
+    case HSW2_CMD_DECL:
+        *type = 0x2803; return sw2_char_decl(out, 0x04, HSW2_CMD, k_sw2_cmd);
+    case HSW2_CMD:
+        *type = 0; memset(out, 0, 16); return 16;
+    case HSW2_RSP_DECL:
+        *type = 0x2803; return sw2_char_decl(out, 0x10, HSW2_RSP, k_sw2_rsp);
+    case HSW2_RSP:
+        *type = 0; memset(out, 0, 16); return 16;
+    case HSW2_RSP_CCCD:
+        *type = 0x2902; put16(out, s->sw2_rsp_cccd); return 2;
+    case HSW2_IN09A_DECL:
+        if (s->pad.sw2_variant == 2) return -1;
+        *type = 0x2803; return sw2_char_decl(out, 0x12, HSW2_IN09A, k_sw2_in09a);
+    case HSW2_IN09A:
+        if (s->pad.sw2_variant == 2) return -1;
+        *type = 0; memcpy(out, s->pad.report, (size_t)s->pad.report_len); return s->pad.report_len;
+    case HSW2_IN09A_CCCD:
+        if (s->pad.sw2_variant == 2) return -1;
+        *type = 0x2902; put16(out, s->sw2_in_handle == HSW2_IN09A ? s->cccd : 0); return 2;
+    default:
+        return -1;
+    }
+}
+
 static int attr_value(sim_le_t *s, uint16_t h, uint8_t *out, uint16_t *type)
 {
     uint8_t *p = out;
+
+    if (s->pad.sw2) return sw2_attr_value(s, h, out, type);
 
     switch (h) {
     case H_DIS:  *type = 0x2800; put16(p, 0x180A); return 2;
@@ -434,7 +554,8 @@ static void on_att(sim_le_t *s, const uint8_t *d, int n)
     case 0x06:                          /* find by type value: services */
         start = (uint16_t)le16(d + 1);
         end = (uint16_t)le16(d + 3);
-        if (le16(d + 5) == 0x2800 && le16(d + 7) == 0x1812 && start <= H_HID && end >= H_HID) {
+        if (!s->pad.sw2 && le16(d + 5) == 0x2800 && le16(d + 7) == 0x1812 &&
+            start <= H_HID && end >= H_HID) {
             r[0] = 0x07;
             put16(r + 1, H_HID);
             put16(r + 3, H_LAST);
@@ -450,20 +571,23 @@ static void on_att(sim_le_t *s, const uint8_t *d, int n)
         r[0] = 0x09;
         r[1] = 0;
         k = 2;
-        for (h = start; h <= end && h <= H_LAST; h++) {
-            if (!attr_exists(s, h)) continue;
-            len = attr_value(s, h, v, &t);
-            if (t != le16(d + 5)) continue;
-            if (h >= H_HID && !s->encrypted) {
-                att_error(s, 0x08, h, 0x05);
-                return;
+        {
+            uint16_t hmax = s->pad.sw2 ? HSW2_LAST : H_LAST;
+            for (h = start; h <= end && h <= hmax; h++) {
+                if (!attr_exists(s, h)) continue;
+                len = attr_value(s, h, v, &t);
+                if (t != le16(d + 5)) continue;
+                if (!s->pad.sw2 && h >= H_HID && !s->encrypted) {
+                    att_error(s, 0x08, h, 0x05);
+                    return;
+                }
+                if (r[1] && r[1] != 2 + len) break;
+                if (k + 2 + len > m) break;
+                r[1] = (uint8_t)(2 + len);
+                put16(r + k, h);
+                memcpy(r + k + 2, v, (size_t)len);
+                k += 2 + len;
             }
-            if (r[1] && r[1] != 2 + len) break;
-            if (k + 2 + len > m) break;
-            r[1] = (uint8_t)(2 + len);
-            put16(r + k, h);
-            memcpy(r + k + 2, v, (size_t)len);
-            k += 2 + len;
         }
         if (k == 2) att_error(s, 0x08, start, 0x0A);
         else acl_to_host(s, 4, r, k);
@@ -472,15 +596,27 @@ static void on_att(sim_le_t *s, const uint8_t *d, int n)
     case 0x04:                          /* find information */
         start = (uint16_t)le16(d + 1);
         end = (uint16_t)le16(d + 3);
+        if (s->pad.sw2 && (start == HSW2_IN05_RATE || start == HSW2_IN09_RATE) && start <= end) {
+            r[0] = 0x05;
+            r[1] = 2;                   /* 128-bit UUID */
+            put16(r + 2, start);
+            memcpy(r + 4, k_sw2_rate, 16);
+            acl_to_host(s, 4, r, 20);
+            break;
+        }
         r[0] = 0x05;
         r[1] = 1;
         k = 2;
-        for (h = start; h <= end && h <= H_LAST && k + 4 <= m; h++) {
-            if (!attr_exists(s, h)) continue;
-            attr_value(s, h, v, &t);
-            put16(r + k, h);
-            put16(r + k + 2, t);
-            k += 4;
+        {
+            uint16_t hmax = s->pad.sw2 ? HSW2_LAST : H_LAST;
+            for (h = start; h <= end && h <= hmax && k + 4 <= m; h++) {
+                if (!attr_exists(s, h)) continue;
+                attr_value(s, h, v, &t);
+                if (s->pad.sw2 && t == 0) continue;
+                put16(r + k, h);
+                put16(r + k + 2, t);
+                k += 4;
+            }
         }
         if (k == 2) att_error(s, 0x04, start, 0x0A);
         else acl_to_host(s, 4, r, k);
@@ -493,7 +629,7 @@ static void on_att(sim_le_t *s, const uint8_t *d, int n)
             att_error(s, d[0], h, 0x01);
             break;
         }
-        if (h >= H_HID && !s->encrypted) {
+        if (!s->pad.sw2 && h >= H_HID && !s->encrypted) {
             att_error(s, d[0], h, 0x05);
             break;
         }
@@ -511,13 +647,39 @@ static void on_att(sim_le_t *s, const uint8_t *d, int n)
 
     case 0x12:                          /* write request */
         h = (uint16_t)le16(d + 1);
-        if (h == H_IN_CCCD && n >= 5) s->cccd = (uint16_t)le16(d + 3);
+        if (s->pad.sw2) {
+            if (h == HSW2_EN) {
+                s->error = "unexpected write to Switch 2 0x0005";
+            } else if ((h == HSW2_IN05_RATE || h == HSW2_IN09_RATE) && n >= 5 &&
+                       d[3] == 0x85 && d[4] == 0x00) {
+                s->sw2_enabled = 1;
+            } else if ((h == HSW2_IN09_CCCD || h == HSW2_IN09A_CCCD || h == HSW2_IN05_CCCD) && n >= 5) {
+                if (s->sw2_in_handle && s->sw2_in_handle != (uint16_t)(h - 1))
+                    s->error = "subscribed to multiple Switch 2 input characteristics";
+                s->sw2_in_handle = (uint16_t)(h - 1);
+                s->cccd = (uint16_t)le16(d + 3);
+            } else if (h == HSW2_RSP_CCCD && n >= 5) {
+                s->sw2_rsp_cccd = (uint16_t)le16(d + 3);
+            }
+        } else if (h == H_IN_CCCD && n >= 5) {
+            s->cccd = (uint16_t)le16(d + 3);
+        }
         r[0] = 0x13;
         acl_to_host(s, 4, r, 1);
         break;
 
     case 0x52:                          /* write command */
-        if (le16(d + 1) == H_OUT) {
+        if (s->pad.sw2 && (le16(d + 1) == HSW2_CMD || le16(d + 1) == HSW2_OUT)) {
+            s->outputs++;
+            s->last_out_len = n - 3 < 64 ? n - 3 : 64;
+            memcpy(s->last_out, d + 3, (size_t)s->last_out_len);
+            /* Send a matching command response notification on 0x001A. */
+            if (le16(d + 1) == HSW2_CMD && (s->sw2_rsp_cccd & 1) && n >= 7) {
+                unsigned char rsp[11] = { 0x1B, HSW2_RSP & 0xFF, HSW2_RSP >> 8,
+                                          d[3], 0x01, 0x01, d[6], 0x10, 0x78, 0x00, 0x00 };
+                acl_to_host(s, 4, rsp, sizeof rsp);
+            }
+        } else if (!s->pad.sw2 && le16(d + 1) == H_OUT) {
             s->outputs++;
             s->last_out_len = n - 3 < 64 ? n - 3 : 64;
             memcpy(s->last_out, d + 3, (size_t)s->last_out_len);
@@ -543,7 +705,9 @@ static void disconnect(sim_le_t *s, unsigned char reason)
     event(s, 0x05, p, 4);
     s->connected = s->encrypted = 0;
     s->expect_lsb_valid = 0;
-    s->cccd = 0;
+    s->cccd = s->sw2_rsp_cccd = 0;
+    s->sw2_in_handle = 0;
+    s->sw2_enabled = 0;
 }
 
 static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
@@ -639,6 +803,11 @@ static int op_cmd(void *ctx, unsigned op, const void *params, int plen)
         break;
     case 0x2019:                        /* start encryption */
         cmd_status(s, op, 0);
+        if (s->pad.sw2) {
+            s->error = "encryption requested on Switch 2 controller";
+            enc_change(s, 0x06);
+            break;
+        }
         if (s->expect_lsb_valid && memcmp(p + 12, s->expect_ltk, 16) == 0 &&
             le16(p + 10) == s->expect_ediv && memcmp(p + 2, s->expect_rand, 8) == 0) {
             s->encrypted = 1;
@@ -706,24 +875,38 @@ static int op_pump(void *ctx, int timeout_ms)
 
     g_clock += timeout_ms > 0 ? timeout_ms : 1;
     if (s->powered && s->scanning && !s->connected && g_clock - s->t_adv >= 30) {
-        /* flags, appearance gamepad, 16-bit services: HID */
-        static const uint8_t ad[] = { 0x02, 0x01, 0x06, 0x03, 0x19, 0xC4, 0x03, 0x03, 0x03, 0x12, 0x18 };
-        unsigned char r[48];
+        /* Standard HOGP gamepad vs Nintendo Switch 2 manufacturer data (0x0553). */
+        static const uint8_t ad_hogp[] = {
+            0x02, 0x01, 0x06, 0x03, 0x19, 0xC4, 0x03, 0x03, 0x03, 0x12, 0x18,
+        };
+        uint8_t ad_sw2[22] = {
+            0x02, 0x01, 0x06,
+            17, 0xFF, 0x53, 0x05, 0x01, 0x00, 0x03, 0x7E, 0x05, 0x69, 0x20,
+            0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        };
+        const uint8_t *ad = s->pad.sw2 ? ad_sw2 : ad_hogp;
+        int ad_len = s->pad.sw2 ? (int)sizeof ad_sw2 : (int)sizeof ad_hogp;
+        unsigned char r[64];
+        if (s->pad.sw2) {
+            put16(ad_sw2 + 10, s->pad.vid);
+            put16(ad_sw2 + 12, s->pad.pid);
+        }
         r[0] = 0x02;
         r[1] = 1;
         r[2] = 0x00;                    /* ADV_IND */
         r[3] = s->cur_type;
         memcpy(r + 4, s->cur_addr, 6);
-        r[10] = sizeof ad;
-        memcpy(r + 11, ad, sizeof ad);
-        r[11 + sizeof ad] = 0xC0;       /* RSSI */
-        meta(s, r, 12 + (int)sizeof ad);
+        r[10] = (unsigned char)ad_len;
+        memcpy(r + 11, ad, (size_t)ad_len);
+        r[11 + ad_len] = 0xC0;          /* RSSI */
+        meta(s, r, 12 + ad_len);
         s->t_adv = g_clock;
     }
-    if (s->connected && s->encrypted && (s->cccd & 1) && g_clock - s->t_report >= 8) {
-        unsigned char f[80];
+    if (s->connected && (s->encrypted || s->pad.sw2) && (s->cccd & 1) && g_clock - s->t_report >= 8) {
+        unsigned char f[160];
+        uint16_t h = s->pad.sw2 ? s->sw2_in_handle : H_IN;
         f[0] = 0x1B;
-        put16(f + 1, H_IN);
+        put16(f + 1, h);
         memcpy(f + 3, s->pad.report, (size_t)s->pad.report_len);
         acl_to_host(s, 4, f, 3 + s->pad.report_len);
         s->t_report = g_clock;
@@ -817,3 +1000,5 @@ int sim_le_last_output(const sim_le_t *s, uint8_t *out, int max)
 
 int sim_le_creates(const sim_le_t *s) { return s->creates; }
 int sim_le_cancels(const sim_le_t *s) { return s->cancels; }
+int sim_le_sw2_enabled(const sim_le_t *s) { return s->sw2_enabled; }
+uint16_t sim_le_sw2_in_handle(const sim_le_t *s) { return s->sw2_in_handle; }

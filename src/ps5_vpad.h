@@ -21,6 +21,7 @@
 #define PH_PS5_VPAD_H
 
 #include "pad.h"
+#include <stddef.h>
 
 /* Raises this process's credentials (checked), loads MBus and libScePad.
  * Returns 0 if any step fails; virtual pads then stay off. */
@@ -31,6 +32,8 @@ int  vpad_init(void);
 int  vpad_add(int slot);
 void vpad_poll(long now);
 int  vpad_live(int slot);
+int32_t vpad_user(int slot);
+int32_t vpad_remote_setting(int slot, uint8_t *buf, size_t size);
 
 void vpad_update(int slot, const pad_state *st);
 

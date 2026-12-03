@@ -78,7 +78,7 @@ The design follows patterns from [ShadowMountPlus](https://github.com/drakmor/Sh
 |---|---|
 | ✅ Tested on a real PS5 (upstream, firmware 10.20) | **Xbox Series X\|S** over Bluetooth LE (`045e:0b13`) |
 | ✅ Tested on a real PS5 (upstream, firmware 10.20) | **DualShock 4 v1 / v2** (`054c:05c4`, `054c:09cc`) |
-| 🧪 Supported in code, not tested on a console yet | **Switch Pro** and Switch Online pads, other Xbox One / Elite / Adaptive models, DualSense, 8BitDo, GameSir |
+| 🧪 Supported in code, not tested on a console yet | **Switch Pro**, **Switch 2 Pro** (Bluetooth LE) and Switch Online pads, other Xbox One / Elite / Adaptive models, DualSense, 8BitDo, GameSir |
 | 🧪 Generic profile | Any Bluetooth HID gamepad, read from its HID descriptor and adjustable with a `.map` file |
 
 Not supported: Xbox One controllers **without** Bluetooth (models 1537 / 1697, they use Microsoft's proprietary
@@ -128,7 +128,7 @@ Rest mode does not require it (see [What's new](#whats-new-in-this-fork)).
    | Controller | How |
    |---|---|
    | Xbox | Turn it on, hold the pair button on top until the logo **blinks fast** |
-   | Switch Pro | Hold the sync button next to the USB-C port |
+   | Switch Pro / Switch 2 Pro | Hold the sync button next to the USB-C port |
    | DualShock 4 | Hold **Share + PS** until the light bar flashes |
    | Generic pad | Follow its manual for Bluetooth pairing mode |
 
@@ -227,7 +227,7 @@ The web page (`web/index.html`) and the icon are embedded in the ELF; `make` reg
 
 ## Known limits
 
-- **Rumble from games is not passed to the controller.** Only the 500 ms test from the web page rumbles.
+- **In-game vibration:** PS5 native game haptics (via `libSceAvcap2`) and PS4 game rumble (via `scePadVirtualDeviceGetRemoteSetting`) are forwarded to controllers with rumble output; adaptive triggers and controller audio/headphone jack are not forwarded.
 - Joy-Con are not combined into a single controller.
 - Up to four bridged controllers.
 - Controllers marked 🧪 and the rest-mode feature still need confirmation on real hardware.

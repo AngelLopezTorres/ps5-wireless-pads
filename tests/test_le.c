@@ -396,11 +396,139 @@ static void test_stress(void)
     if (ok < runs) g_fail++;
 }
 
+static void sw2_pad(sim_le_pad *p, int variant)
+{
+    static const uint8_t addr[6] = { 0x69, 0x20, 0x7E, 0x05, 0x22, 0x98 };
+    unsigned x = 3648, y = 2048;        /* left stick pushed right */
+
+    memset(p, 0, sizeof *p);
+    memcpy(p->addr, addr, 6);
+    p->sw2 = 1;
+    p->sw2_variant = variant;
+    p->vid = 0x057E;
+    p->pid = 0x2069;
+    p->mtu = 185;
+    if (variant == 0) {
+        /* Report 0x05 (ab7de9be-...7fd2, handle 0x000A): 63-byte payload. */
+        p->report_len = 63;
+        p->report[0] = 0x01;            /* counter */
+        p->report[4] = 0x04;            /* B (cross) */
+        p->report[5] = 0x02 | 0x10;     /* + (options), Home (PS) */
+        p->report[6] = 0x02 | 0x80;     /* Up, ZL */
+        p->report[10] = (uint8_t)x;
+        p->report[11] = (uint8_t)((x >> 8) | ((y & 0x0F) << 4));
+        p->report[12] = (uint8_t)(y >> 4);
+        p->report[13] = 0x00; p->report[14] = 0x08; p->report[15] = 0x80;
+        p->report[0x1F] = (uint8_t)(3920 & 0xFF);   /* ~77% */
+        p->report[0x20] = (uint8_t)(3920 >> 8);
+    } else {
+        /* Report 0x09 (7492866c-...0f8 / ...0f9): Pro 2 native layout. */
+        p->report_len = variant == 1 ? 115 : 63;
+        p->report[0] = 0x01;
+        p->report[1] = (uint8_t)(7u << 2);
+        p->report[2] = 0x01 | 0x40;     /* B (cross), + (options) */
+        p->report[3] = 0x08 | 0x20;     /* Up, ZL */
+        p->report[4] = 0x01;            /* Home (PS) */
+        p->report[5] = (uint8_t)x;
+        p->report[6] = (uint8_t)((x >> 8) | ((y & 0x0F) << 4));
+        p->report[7] = (uint8_t)(y >> 4);
+        p->report[8] = 0x00; p->report[9] = 0x08; p->report[10] = 0x80;
+    }
+}
+
+static void test_switch2_pro2(void)
+{
+    sim_le_pad pad;
+    sim_le_t *sim;
+    host_t *h;
+    seen s;
+    uint8_t out[64];
+    int variant;
+
+    printf("Switch 2 Pro Controller over BLE: 0x0553 advert, 128-bit GATT, init, rumble, reconnect\n");
+    unlink(DB);
+    memset(&s, 0, sizeof s);
+    sw2_pad(&pad, 0);
+    sim = sim_le_new(&pad);
+    h = open_host(sim, &s);
+    CHECK(h != NULL);
+    if (!h) return;
+    host_pair(h, 10);
+    run(h, 6000);
+
+    CHECK(sim_le_error(sim) == NULL);
+    if (sim_le_error(sim)) printf("  pad says: %s\n", sim_le_error(sim));
+    CHECK(sim_le_pairings(sim) == 0);               /* never sends SMP */
+    CHECK(!sim_le_encrypted(sim));
+    CHECK(sim_le_sw2_enabled(sim));                 /* rate desc 0x000C written with 85 00 */
+    CHECK(sim_le_sw2_in_handle(sim) == 0x000A);     /* prefers ab7de9be-...7fd2 */
+    CHECK(s.connects == 1);
+    CHECK(s.info.vid == 0x057E && s.info.pid == 0x2069);
+    CHECK(s.info.profile && strcmp(s.info.profile, "Switch Pro 2") == 0);
+    CHECK(s.states > 0);
+    CHECK((s.last.buttons & PAD_CROSS) && (s.last.buttons & PAD_OPTIONS));
+    CHECK((s.last.buttons & PAD_UP) && (s.last.buttons & PAD_L2) && s.last.l2 == 255);
+    CHECK(s.last.buttons & PAD_PS);
+    CHECK(s.last.lx == 255 && s.last.ly == 128 && s.last.rx == 128 && s.last.ry == 128);
+    CHECK(s.last.has_battery && s.last.battery_pct == 77 && !s.last.charging);
+    CHECK(host_paired_count(h) == 1);
+
+    /* 4 bonding commands + read info + LEDs + connect click + feature init/enable = 9 writes. */
+    CHECK(sim_le_outputs(sim) == 9);
+    CHECK(sim_le_last_output(sim, out, sizeof out) == 12);
+    CHECK(out[0] == 0x0C && out[1] == 0x91 && out[2] == 0x01 && out[3] == 0x04);
+    CHECK(out[5] == 0x04 && out[8] == 0x2F);
+
+    /* HD rumble test sends vibration packets to 0x0012. */
+    CHECK(host_rumble_pulse(h, s.slot, 200));
+    CHECK(sim_le_last_output(sim, out, sizeof out) == 33 && out[0] == 0x00 && out[1] == 0x50);
+    run(h, 400);
+
+    /* Power off, wait past pairing window, power on: reconnects automatically (4 init cmds). */
+    sim_le_power_off(sim);
+    run(h, 5000);
+    CHECK(s.disconnects == 1);
+    sim_le_power_on(sim);
+    run(h, 6000);
+    CHECK(sim_le_error(sim) == NULL);
+    CHECK(s.connects == 2);
+    CHECK(s.last.buttons & PAD_CROSS);
+
+    /* Restart host from persisted pads.db. */
+    host_close(h);
+    sim_le_power_off(sim);
+    memset(&s, 0, sizeof s);
+    h = open_host(sim, &s);
+    sim_le_power_on(sim);
+    run(h, 6000);
+    CHECK(sim_le_error(sim) == NULL);
+    CHECK(s.connects == 1 && (s.last.buttons & PAD_CROSS));
+    host_close(h);
+    sim_le_free(sim);
+
+    /* Fallback variants: 7492866c-...0f9 (FW 2.0+ audio, 115 bytes) and 7492866c-...0f8. */
+    for (variant = 1; variant <= 2; variant++) {
+        unlink(DB);
+        memset(&s, 0, sizeof s);
+        sw2_pad(&pad, variant);
+        sim = sim_le_new(&pad);
+        h = open_host(sim, &s);
+        host_pair(h, 10);
+        run(h, 6000);
+        CHECK(sim_le_error(sim) == NULL);
+        CHECK(sim_le_sw2_in_handle(sim) == (variant == 1 ? 0x002E : 0x000E));
+        CHECK(s.connects == 1 && s.states > 0 && (s.last.buttons & PAD_CROSS));
+        host_close(h);
+        sim_le_free(sim);
+    }
+}
+
 int main(void)
 {
     test_xbox_sc();
     test_reconnect_rpa();
     test_generic_legacy();
+    test_switch2_pro2();
     test_garbage();
     test_refused_then_ok();
     test_refused_backoff();

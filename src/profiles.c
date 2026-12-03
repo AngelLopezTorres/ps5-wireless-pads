@@ -517,15 +517,183 @@ static int switch_init(void *ctx, int step, const pad_output *o, uint8_t *b, int
     }
 }
 
+/* ---- Nintendo Switch 2 Pro Controller ---------------------------------------
+ *
+ * Connects over Bluetooth LE with Nintendo's proprietary GATT service (no
+ * standard HOGP, no SMP pairing). Input notifications arrive without a
+ * leading report id; le.c prepends 0x05 (common report on ab7de9be-...7fd2,
+ * handle 0x000A) or 0x09 (Pro Controller 2 compact report on 7492866c-...0f8,
+ * handle 0x000E). The two report formats have distinct layouts:
+ *
+ *   Report 0x05 (63 bytes payload, 64 bytes with synthetic id):
+ *     [1..4]    32-bit report counter
+ *     [5..8]    32-bit button bitfield (Y X B A .. R ZR / - + RS LS Home Cap C /
+ *               Down Up Right Left .. L ZL / GR GL)
+ *     [11..13]  left stick, packed 12-bit X and Y (up positive)
+ *     [14..16]  right stick, packed 12-bit X and Y (up positive)
+ *     [32..33]  battery voltage in mV (LE, ~2950 empty .. ~4200 full)
+ *     [34]      charging state (0 unplugged, 0x20 full, ~0x34 charging)
+ *     [49..60]  accel (3x s16 LE) then gyro (3x s16 LE), when motion enabled
+ *
+ *   Report 0x09 (Pro Controller 2 native):
+ *     [1]       8-bit report counter
+ *     [2]       power info: bit 1 charging, bits 2..5 battery level (0..9)
+ *     [3..5]    3-byte button bitfield
+ *     [6..8]    left stick, packed 12-bit X and Y (up positive)
+ *     [9..11]   right stick, packed 12-bit X and Y (up positive)
+ *
+ * HD rumble output goes to cc483f51-...2b05 (handle 0x0012), routed by a
+ * leading channel byte (0x02) that le_send_report() strips before writing:
+ *   0x00 + 16-byte left motor block + 16-byte right motor block.
+ */
+
+static const uint16_t switch2_ids[][2] = {
+    { 0x057E, 0x2069 },     /* Nintendo Switch 2 Pro Controller */
+};
+
+static int switch2_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
+{
+    uint32_t b = 0;
+
+    (void)ctx;
+    if (r[0] == 0x05 && n >= 17) {
+        if (r[5] & 0x01) b |= PAD_SQUARE;           /* Y */
+        if (r[5] & 0x02) b |= PAD_TRIANGLE;         /* X */
+        if (r[5] & 0x04) b |= PAD_CROSS;            /* B */
+        if (r[5] & 0x08) b |= PAD_CIRCLE;           /* A */
+        if (r[5] & 0x40) b |= PAD_R1;               /* R */
+        if (r[5] & 0x80) b |= PAD_R2;               /* ZR */
+
+        if (r[6] & 0x01) b |= PAD_CREATE;           /* - */
+        if (r[6] & 0x02) b |= PAD_OPTIONS;          /* + */
+        if (r[6] & 0x04) b |= PAD_R3;               /* RS */
+        if (r[6] & 0x08) b |= PAD_L3;               /* LS */
+        if (r[6] & 0x10) b |= PAD_PS;               /* Home */
+        if (r[6] & 0x20) b |= PAD_TOUCHPAD;         /* Capture */
+
+        if (r[7] & 0x01) b |= PAD_DOWN;
+        if (r[7] & 0x02) b |= PAD_UP;
+        if (r[7] & 0x04) b |= PAD_RIGHT;
+        if (r[7] & 0x08) b |= PAD_LEFT;
+        if (r[7] & 0x40) b |= PAD_L1;               /* L */
+        if (r[7] & 0x80) b |= PAD_L2;               /* ZL */
+
+        switch_stick(r + 11, &st->lx, &st->ly);
+        switch_stick(r + 14, &st->rx, &st->ry);
+        st->l2 = b & PAD_L2 ? 255 : 0;              /* ZL/ZR are digital */
+        st->r2 = b & PAD_R2 ? 255 : 0;
+        st->buttons = b;
+
+        if (n >= 0x23) {
+            unsigned mv = le16(r + 0x20);           /* battery voltage in mV */
+            if (mv >= 2000 && mv <= 5000) {
+                int pct = ((int)mv - 2950) * 100 / (4200 - 2950);
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+                st->battery_pct = (uint8_t)pct;
+                st->charging = (uint8_t)(r[0x22] != 0 && r[0x22] != 0x20);
+                st->has_battery = 1;
+            }
+        }
+        if (n >= 0x3D) {
+            int i, nz = 0;
+            for (i = 0; i < 3; i++) {
+                st->accel[i] = les16(r + 0x31 + 2 * i);
+                st->gyro[i] = les16(r + 0x37 + 2 * i);
+                nz |= st->accel[i] | st->gyro[i];
+            }
+            if (nz) st->has_motion = 1;
+        }
+        return PARSE_OK;
+    }
+
+    if (r[0] != 0x09 || n < 12) return PARSE_NONE;
+
+    if (r[3] & 0x01) b |= PAD_CROSS;                /* B */
+    if (r[3] & 0x02) b |= PAD_CIRCLE;               /* A */
+    if (r[3] & 0x04) b |= PAD_SQUARE;               /* Y */
+    if (r[3] & 0x08) b |= PAD_TRIANGLE;             /* X */
+    if (r[3] & 0x10) b |= PAD_R1;                   /* R */
+    if (r[3] & 0x20) b |= PAD_R2;                   /* ZR */
+    if (r[3] & 0x40) b |= PAD_OPTIONS;              /* + */
+    if (r[3] & 0x80) b |= PAD_R3;                   /* RS */
+
+    if (r[4] & 0x01) b |= PAD_DOWN;
+    if (r[4] & 0x02) b |= PAD_RIGHT;
+    if (r[4] & 0x04) b |= PAD_LEFT;
+    if (r[4] & 0x08) b |= PAD_UP;
+    if (r[4] & 0x10) b |= PAD_L1;                   /* L */
+    if (r[4] & 0x20) b |= PAD_L2;                   /* ZL */
+    if (r[4] & 0x40) b |= PAD_CREATE;               /* - */
+    if (r[4] & 0x80) b |= PAD_L3;                   /* LS */
+
+    if (r[5] & 0x01) b |= PAD_PS;                   /* Home */
+    if (r[5] & 0x02) b |= PAD_TOUCHPAD;             /* Capture */
+
+    switch_stick(r + 6, &st->lx, &st->ly);
+    switch_stick(r + 9, &st->rx, &st->ry);
+    st->l2 = b & PAD_L2 ? 255 : 0;                  /* ZL/ZR are digital */
+    st->r2 = b & PAD_R2 ? 255 : 0;
+    st->buttons = b;
+
+    {
+        unsigned level = (r[2] >> 2) & 0x0Fu;       /* 0 empty .. 9 full */
+        if (level > 9) level = 9;
+        st->battery_pct = (uint8_t)(level * 100 / 9);
+        st->charging = (uint8_t)((r[2] >> 1) & 1);
+        st->has_battery = 1;
+    }
+    return PARSE_OK;
+}
+
+static void switch2_vib_sample(uint8_t out[5], unsigned lf_freq, unsigned lf_amp,
+                               unsigned hf_freq, unsigned hf_amp)
+{
+    uint64_t v = (uint64_t)(lf_freq & 0x1FFu)
+               | ((uint64_t)(lf_amp & 0x3FFu) << 10)
+               | ((uint64_t)(hf_freq & 0x1FFu) << 20)
+               | ((uint64_t)(hf_amp & 0x3FFu) << 30);
+    int i;
+
+    for (i = 0; i < 5; i++) out[i] = (uint8_t)(v >> (8 * i));
+}
+
+static int switch2_output(void *ctx, const pad_output *o, uint8_t *b, int max)
+{
+    switch_ctx *c = ctx;
+    uint8_t sample[5];
+    unsigned mag = (unsigned)o->strong + (unsigned)o->weak / 2u;
+    unsigned lf_amp;
+    uint8_t hdr;
+
+    if (max < 34) return 0;
+    if (mag > 255) mag = 255;
+    lf_amp = mag ? (mag * 0x300u) / 255u : 0u;
+    switch2_vib_sample(sample, 0x0E1u, lf_amp, 0x1E1u, 0u);
+    hdr = (uint8_t)(0x50u | (c->counter++ & 0x0Fu));
+
+    b[0] = 0x02;                                    /* Switch 2 output/rumble channel */
+    b[1] = 0x00;                                    /* BLE vibration report id */
+    /* Left motor block: header + 3 identical sub-frames. */
+    b[2] = hdr;
+    memcpy(b + 3, sample, 5);
+    memcpy(b + 8, sample, 5);
+    memcpy(b + 13, sample, 5);
+    /* Right motor block: duplicated for both linear actuators. */
+    memcpy(b + 18, b + 2, 16);
+    return 34;
+}
+
 /* ---- the table --------------------------------------------------------- */
 
 #define IDS(t) t, (int)(sizeof t / sizeof t[0])
 
 static const pad_profile k_profiles[] = {
-    { "DualShock 4", IDS(ds4_ids),    ds4_parse,    ds4_output,  ds4_init,    1, 0, NULL },
-    { "DualSense",   IDS(ds5_ids),    ds5_parse,    ds5_output,  ds5_init,    1, 0, NULL },
-    { "Xbox",        IDS(xbox_ids),   xbox_parse,   xbox_output, NULL,        0, 0, xbox_setup },
-    { "Switch Pro",  IDS(switch_ids), switch_parse, NULL,        switch_init, 1, 0, NULL },
+    { "DualShock 4",  IDS(ds4_ids),     ds4_parse,     ds4_output,     ds4_init,     1,  0, NULL },
+    { "DualSense",    IDS(ds5_ids),     ds5_parse,     ds5_output,     ds5_init,     1,  0, NULL },
+    { "Xbox",         IDS(xbox_ids),    xbox_parse,    xbox_output,    NULL,         0,  0, xbox_setup },
+    { "Switch Pro",   IDS(switch_ids),  switch_parse,  NULL,           switch_init,  1,  0, NULL },
+    { "Switch Pro 2", IDS(switch2_ids), switch2_parse, switch2_output, NULL,         0, 20, NULL },
 };
 
 const pad_profile *profile_find(uint16_t vid, uint16_t pid)
@@ -565,6 +733,7 @@ static const struct { uint16_t vid, pid; const char *name; } k_models[] = {
     { 0x045E, 0x0B21, "Xbox Adaptive Controller" },
     { 0x045E, 0x0B22, "Xbox Elite Series 2" },
     { 0x057E, 0x2009, "Switch Pro Controller" },
+    { 0x057E, 0x2069, "Switch 2 Pro Controller" },
     { 0x057E, 0x2017, "Switch Online SNES Controller" },
     { 0x057E, 0x2019, "Switch Online N64 Controller" },
     { 0x057E, 0x201A, "Switch Online Mega Drive Controller" },

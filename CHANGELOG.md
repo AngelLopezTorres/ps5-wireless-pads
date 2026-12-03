@@ -5,6 +5,14 @@ version is set in `src/version.h` and is also in the first line of the log, in
 the start-up notification, on the web page, and in the binary
 (`strings PadBridge-PS5-*.elf | grep padbridge-version`).
 
+## 0.3.0-beta
+
+- Nintendo Switch 2 Pro Controller (`057e:2069`) over Bluetooth LE: custom 128-bit GATT discovery, pairing/handshake, common (`0x05`) and native (`0x09`) input reports, battery/motion, HD rumble output, web controller SVG, and Linux HCI test harness (`tools/linux_test.c`). Verified on PS5 firmware 13.60.
+- In-game vibration forwarding:
+  - Native PS5 games: captures DualSense haptic PCM streams via `libSceAvcap2.sprx` (`sceAvcap2OpenHaptic` / `sceAvcap2ReadHaptic`) and converts them to controller rumble (`src/ps5_haptics.c`, `src/haptic_dsp.c`). Verified on PS5 firmware 13.60.
+  - PS4 games: reads classic motor values via `scePadVirtualDeviceGetRemoteSetting`.
+- Firmware 13.60 compatibility: resolve `libSceAppInstUtil` dynamically in `src/ps5_apps.c` instead of hard-linking it.
+
 ## 0.2.0-beta
 
 First release of the ps5-wireless-pads fork (based on PadBridge PS5 0.1.9-beta). Not yet tested on a console.

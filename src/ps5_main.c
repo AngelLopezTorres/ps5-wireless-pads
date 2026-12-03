@@ -46,6 +46,7 @@
 #include "ps5_sysinfo.h"
 #include "profiles.h"
 #include "suspend.h"
+#include "ps5_haptics.h"
 #include "ps5_vpad.h"
 #include "util.h"
 #include "version.h"
@@ -155,6 +156,69 @@ static int take_over(void)
 /* Each slot's model name, kept for its disconnection notice. */
 static char g_slot_name[HOST_MAX_PADS][48];
 
+/* Per-slot game rumble state: combines PS5 native DualSense haptics
+ * (libSceAvcap2) and PS4 classic rumble (scePadVirtualDeviceGetRemoteSetting). */
+typedef struct {
+    uint8_t strong, weak;
+    uint8_t ps4_strong, ps4_weak;
+    long    remote_at;
+    long    sent_at;
+    int     active;
+} rumble_state;
+
+static rumble_state g_rumble[HOST_MAX_PADS];
+
+#define T_REMOTE_MS       16
+#define T_RUMBLE_SEND_MS  16
+#define RUMBLE_DELTA      8
+
+static void rumble_poll(long now)
+{
+    int i, any_live = 0;
+
+    if (!g_vpad_ok) return;
+    for (i = 0; i < HOST_MAX_PADS; i++)
+        if (vpad_live(i)) any_live = 1;
+
+    haptics_poll(now, any_live && g_host != NULL);
+    if (!g_host) return;
+
+    for (i = 0; i < HOST_MAX_PADS; i++) {
+        rumble_state *rs = &g_rumble[i];
+        uint8_t h_strong = 0, h_weak = 0;
+        uint8_t strong, weak;
+        int on, ds, dw;
+
+        if (!vpad_live(i)) {
+            memset(rs, 0, sizeof *rs);
+            continue;
+        }
+        if (now - rs->remote_at >= T_REMOTE_MS) {
+            uint8_t buf[256];
+            rs->remote_at = now;
+            if (vpad_remote_setting(i, buf, sizeof buf) == 0) {
+                rs->ps4_strong = buf[3];
+                rs->ps4_weak = buf[4];
+            }
+        }
+        haptics_get(vpad_user(i), now, &h_strong, &h_weak);
+        strong = rs->ps4_strong > h_strong ? rs->ps4_strong : h_strong;
+        weak = rs->ps4_weak > h_weak ? rs->ps4_weak : h_weak;
+        on = (strong | weak) != 0;
+
+        ds = strong > rs->strong ? strong - rs->strong : rs->strong - strong;
+        dw = weak > rs->weak ? weak - rs->weak : rs->weak - weak;
+        if (on != rs->active || ((ds >= RUMBLE_DELTA || dw >= RUMBLE_DELTA) &&
+                                 now - rs->sent_at >= T_RUMBLE_SEND_MS)) {
+            host_set_rumble(g_host, i, strong, weak);
+            rs->strong = strong;
+            rs->weak = weak;
+            rs->active = on;
+            rs->sent_at = now;
+        }
+    }
+}
+
 static const char *slot_name(int slot)
 {
     return slot >= 0 && slot < HOST_MAX_PADS && g_slot_name[slot][0] ? g_slot_name[slot] : tr(MSG_CONTROLLER);
@@ -186,6 +250,7 @@ static int web_press_ps(int slot)
 static void on_disconnect(void *ud, int slot)
 {
     (void)ud;
+    if (slot >= 0 && slot < HOST_MAX_PADS) memset(&g_rumble[slot], 0, sizeof g_rumble[slot]);
     vpad_remove(slot);
     notify(tr(MSG_DISCONNECTED), slot_name(slot), slot + 1);
 }
@@ -298,6 +363,8 @@ static void rest_suspend(void)
 {
     log_line("rest mode: suspending (pads, Bluetooth, menu)");
     notify("%s", tr(MSG_REST_MODE));
+    haptics_close();
+    memset(g_rumble, 0, sizeof g_rumble);
     host_close(g_host);                 /* our links; removes our virtual pads; closes the chip */
     g_host = NULL;
     if (g_vpad_ok) {
@@ -400,6 +467,7 @@ int main(void)
         g_bt_reason_key = "novpad";
         notify("%s", tr(MSG_NO_VPAD));
     } else {
+        haptics_init();
         bt_begin(0);
     }
 
@@ -423,7 +491,10 @@ int main(void)
         else usleep(4000);
         now = now_ms();
         web_poll(g_web);
-        if (g_vpad_ok) vpad_poll(now);
+        if (g_vpad_ok) {
+            vpad_poll(now);
+            rumble_poll(now);
+        }
 
         /* Rest mode on its way: let go cleanly before it, not after. */
         if (now - last_power >= suspend_poll_ms(&rest)) {
@@ -454,6 +525,7 @@ int main(void)
     else if (g_stop && strcmp(why, "stop requested") == 0) why = "stop requested (flag or signal)";
 
     log_line("stopping: %s", why);
+    haptics_close();
     web_stop(g_web);
     host_close(g_host);                 /* our links; removes our virtual pads */
     g_host = NULL;

@@ -110,6 +110,7 @@ static void test_model_names(void)
     CHECK(strcmp(pad_display_name(0x054C, 0x09CC, "DualShock 4"), "DualShock 4 v2") == 0);
     CHECK(strcmp(pad_display_name(0x054C, 0x05C4, "DualShock 4"), "DualShock 4 v1") == 0);
     CHECK(strcmp(pad_display_name(0x057E, 0x2009, "Switch Pro"), "Switch Pro Controller") == 0);
+    CHECK(strcmp(pad_display_name(0x057E, 0x2069, "Switch Pro 2"), "Switch 2 Pro Controller") == 0);
     CHECK(strcmp(pad_display_name(0x2DC8, 0x3012, "Generic HID"), "8BitDo Ultimate 2.4G") == 0);
     CHECK(strcmp(pad_display_name(0x2DC8, 0x6006, "Generic HID"), "8BitDo Pro 2") == 0);
     CHECK(strcmp(pad_display_name(0x045E, 0x0B12, "Xbox"), "Xbox Series X|S") == 0);
@@ -123,7 +124,7 @@ static void test_model_names(void)
         static const uint16_t known[][2] = {
             { 0x045E, 0x02E0 }, { 0x045E, 0x02FD }, { 0x045E, 0x0B00 }, { 0x045E, 0x0B05 }, { 0x045E, 0x0B0A },
             { 0x045E, 0x0B0C }, { 0x045E, 0x0B12 }, { 0x045E, 0x0B13 }, { 0x045E, 0x0B20 }, { 0x045E, 0x0B21 }, { 0x045E, 0x0B22 },
-            { 0x057E, 0x2009 }, { 0x057E, 0x2017 }, { 0x057E, 0x2019 }, { 0x057E, 0x201A }, { 0x057E, 0x201E },
+            { 0x057E, 0x2009 }, { 0x057E, 0x2069 }, { 0x057E, 0x2017 }, { 0x057E, 0x2019 }, { 0x057E, 0x201A }, { 0x057E, 0x201E },
             { 0x054C, 0x09CC }, { 0x054C, 0x05C4 }, { 0x054C, 0x0CE6 }, { 0x054C, 0x0DF2 },
         };
         size_t i;
@@ -259,6 +260,88 @@ static void test_switch(void)
     CHECK(step == 4);
 }
 
+static void test_switch2(void)
+{
+    const pad_profile *p = profile_find(0x057E, 0x2069);
+    unsigned char r[64], out[64];
+    unsigned char ctx[PROFILE_CTX_MAX];
+    pad_output o = { 200, 100, 0, 0, 0, 1, 0 };
+    pad_state st;
+    int n;
+
+    printf("Switch 2 Pro Controller: reports 0x05 / 0x09 and HD rumble output\n");
+    CHECK(p && strcmp(p->name, "Switch Pro 2") == 0);
+    CHECK(p->build_output != NULL && p->init_report == NULL && p->needs_full == 0);
+
+    /* Common report 0x05 (ab7de9be-...7fd2, handle 0x000A): 63-byte payload + id. */
+    memset(r, 0, sizeof r);
+    r[0] = 0x05;
+    r[1] = 0x42;                                    /* counter */
+    r[5] = 0x04 | 0x02 | 0x40 | 0x80;               /* B, X, R, ZR */
+    r[6] = 0x02 | 0x01 | 0x04 | 0x08 | 0x10 | 0x20; /* +, -, RS, LS, Home, Capture */
+    r[7] = 0x02 | 0x04 | 0x40 | 0x80;               /* Up, Right, L, ZL */
+    {
+        unsigned x = 3648, y = 448;                 /* right, down (y up-positive) */
+        r[11] = (unsigned char)x;
+        r[12] = (unsigned char)((x >> 8) | ((y & 0x0F) << 4));
+        r[13] = (unsigned char)(y >> 4);
+        x = 2048; y = 3648;                         /* centre, up */
+        r[14] = (unsigned char)x;
+        r[15] = (unsigned char)((x >> 8) | ((y & 0x0F) << 4));
+        r[16] = (unsigned char)(y >> 4);
+    }
+    put16(r + 0x20, 4200);                          /* 4200 mV -> 100% */
+    r[0x22] = 0x34;                                 /* charging */
+    put16(r + 0x31, 1000);                          /* accel X */
+    put16(r + 0x37, (uint16_t)-500);                /* gyro X */
+    pad_state_reset(&st);
+    CHECK(p->parse(ctx, r, 64, &st) == PARSE_OK);
+    CHECK((st.buttons & PAD_CROSS) && (st.buttons & PAD_TRIANGLE));
+    CHECK(!(st.buttons & PAD_CIRCLE) && !(st.buttons & PAD_SQUARE));
+    CHECK((st.buttons & PAD_R1) && (st.buttons & PAD_R2) && st.r2 == 255);
+    CHECK((st.buttons & PAD_L1) && (st.buttons & PAD_L2) && st.l2 == 255);
+    CHECK((st.buttons & PAD_OPTIONS) && (st.buttons & PAD_CREATE));
+    CHECK((st.buttons & PAD_L3) && (st.buttons & PAD_R3));
+    CHECK((st.buttons & PAD_UP) && (st.buttons & PAD_RIGHT));
+    CHECK(!(st.buttons & PAD_DOWN) && !(st.buttons & PAD_LEFT));
+    CHECK((st.buttons & PAD_PS) && (st.buttons & PAD_TOUCHPAD));
+    CHECK(st.lx == 255 && st.ly == 255);
+    CHECK(st.rx == 128 && st.ry == 1);
+    CHECK(st.has_battery && st.battery_pct == 100 && st.charging);
+    CHECK(st.has_motion && st.accel[0] == 1000 && st.gyro[0] == -500);
+
+    /* Compact Pro Controller 2 report 0x09 (7492866c-...0f8, handle 0x000E). */
+    memset(r, 0, sizeof r);
+    r[0] = 0x09;
+    r[2] = (uint8_t)(5u << 2);
+    r[3] = 0x02 | 0x04;                             /* A, Y */
+    r[4] = 0x01 | 0x04;                             /* Down, Left */
+    r[6] = 0x00; r[7] = 0x08; r[8] = 0x80;          /* centre */
+    r[9] = 0x00; r[10] = 0x08; r[11] = 0x80;
+    pad_state_reset(&st);
+    CHECK(p->parse(ctx, r, 12, &st) == PARSE_OK);
+    CHECK((st.buttons & PAD_CIRCLE) && (st.buttons & PAD_SQUARE));
+    CHECK((st.buttons & PAD_DOWN) && (st.buttons & PAD_LEFT));
+    CHECK(st.l2 == 0 && st.r2 == 0);
+    CHECK(st.has_battery && st.battery_pct == 55 && !st.charging);
+
+    /* Unknown report id or truncated report must be ignored. */
+    CHECK(p->parse(ctx, r, 11, &st) == PARSE_NONE);
+    r[0] = 0x05;
+    CHECK(p->parse(ctx, r, 16, &st) == PARSE_NONE);
+    r[0] = 0x01;
+    CHECK(p->parse(ctx, r, 64, &st) == PARSE_NONE);
+
+    /* HD rumble output packet: channel 0x02, report 0x00, duplicated 16-byte blocks. */
+    memset(ctx, 0, sizeof ctx);
+    n = p->build_output(ctx, &o, out, sizeof out);
+    CHECK(n == 34 && out[0] == 0x02 && out[1] == 0x00);
+    CHECK(out[2] == 0x50 && memcmp(out + 2, out + 18, 16) == 0);
+    CHECK(memcmp(out + 3, out + 8, 5) == 0 && memcmp(out + 3, out + 13, 5) == 0);
+    n = p->build_output(ctx, &o, out, sizeof out);
+    CHECK(n == 34 && out[2] == 0x51);
+}
+
 /* A typical Bluetooth gamepad descriptor: report 1 with X, Y, Z, Rz
  * (8-bit), a 4-bit hat plus 4 bits padding, 15 buttons plus one bit
  * padding, then brake and accelerator (8-bit), and AC Home on report 2. */
@@ -357,6 +440,7 @@ int main(void)
     test_model_names();
     test_xbox();
     test_switch();
+    test_switch2();
     test_generic();
     printf(g_fail ? "%d check(s) failed\n" : "all profile checks passed\n", g_fail);
     return g_fail != 0;

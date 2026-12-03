@@ -49,6 +49,10 @@ int  host_pair(host_t *h, int seconds);
  * connected or takes no output. */
 int  host_set_output(host_t *h, int slot, const pad_output *out);
 
+/* Updates only the rumble motors on `slot`, leaving lights/player untouched
+ * and yielding to an active web test pulse. Returns 0 if not sent. */
+int  host_set_rumble(host_t *h, int slot, uint8_t strong, uint8_t weak);
+
 /* Rumbles the pad in `slot` for `ms` (100..2000) and stops it: a test from
  * the web page. Lights are left as they are. Returns 0 if the slot has no
  * connected pad or the pad takes no output. */

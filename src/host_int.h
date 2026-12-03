@@ -167,6 +167,21 @@ typedef struct {
     uint8_t map[1024];
     int map_len;
 
+    /* Nintendo Switch 2 BLE: custom 128-bit GATT, no SMP pairing. */
+    int sw2;
+    uint16_t sw2_in_val;            /* selected input report value handle */
+    uint16_t sw2_in_cccd;           /* CCCD of selected input report */
+    uint16_t sw2_rate_desc;         /* optional report-rate descriptor (679d5510-...) */
+    uint8_t  sw2_in_rid;            /* synthetic report id (0x05 or 0x09) */
+    int      sw2_in_prio;           /* preference rank of selected input char */
+    uint16_t sw2_cmd_val;           /* command write handle (649d4ac9-...) */
+    uint16_t sw2_rsp_val;           /* command response notify handle (c765a961-...) */
+    uint16_t sw2_rsp_cccd;          /* CCCD of command response */
+    uint16_t sw2_out_val;           /* output/rumble handle (cc483f51-...) */
+    int      sw2_init_step;         /* Switch 2 handshake step */
+    int      sw2_cmd_wait;          /* awaiting 0x001a command response */
+    long     t_sw2_cmd;             /* when current command was sent */
+
     /* Connecting (LC_*): scan off, create, and on a refusal cancel and
      * try again. Statuses are -1 until their reply is seen. */
     int cstate, ctries, cancel_needed, cancel_done, saw02;
@@ -279,6 +294,7 @@ void link_disconnect(host_t *h, link_t *l, const char *why);
 void link_ready(host_t *h, link_t *l);
 void link_input(host_t *h, link_t *l, const unsigned char *rep, int len);
 int  l2_send(host_t *h, link_t *l, unsigned cid, const unsigned char *d, int len);
+int  send_output(host_t *h, link_t *l);
 void init_tick(host_t *h, link_t *l, long now);
 
 db_rec *db_find(host_t *h, const unsigned char *addr);

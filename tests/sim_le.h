@@ -16,11 +16,13 @@ typedef struct {
     int use_rpa;                /* advertise resolvable private addresses */
     uint8_t irk[16];            /* as handed out: least significant byte first */
     int sc;                     /* the pad can do LE Secure Connections */
+    int sw2;                    /* Nintendo Switch 2 BLE protocol (no SMP, 128-bit GATT) */
+    int sw2_variant;            /* 0: 0f8+0f9+7fd2+ctrl_en, 1: 0f9 only, 2: 7fd2 only */
     uint16_t vid, pid;
     int no_pnp;                 /* no PnP ID characteristic */
     uint8_t map[600];           /* report map */
     int map_len;
-    uint8_t report[64];         /* input report value, without its id */
+    uint8_t report[128];        /* input report value, without its id */
     int report_len;
     uint8_t rid_in, rid_out;
     uint16_t mtu;               /* the pad's ATT MTU */
@@ -49,6 +51,8 @@ int  sim_le_last_output(const sim_le_t *s, uint8_t *out, int max);
 int  sim_le_blob_reads(const sim_le_t *s);
 int  sim_le_creates(const sim_le_t *s);         /* LE Create Connection commands */
 int  sim_le_cancels(const sim_le_t *s);         /* LE Create Connection Cancel commands */
+int  sim_le_sw2_enabled(const sim_le_t *s);     /* Switch 2 Service Control enable written */
+uint16_t sim_le_sw2_in_handle(const sim_le_t *s); /* Switch 2 input handle subscribed */
 const char *sim_le_error(const sim_le_t *s);    /* what the pad found wrong */
 
 #endif

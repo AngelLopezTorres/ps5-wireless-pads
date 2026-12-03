@@ -13,7 +13,7 @@ HOST_CFLAGS := -std=c11 -Wall -Wextra -Werror -O1 -g -Isrc -D_DEFAULT_SOURCE
 
 BUILD := build
 
-.PHONY: all test fuzz demo ps5 send clean
+.PHONY: all test fuzz demo linux-test ps5 send clean
 
 all: test
 
@@ -79,8 +79,13 @@ $(BUILD)/test_i18n: src/i18n.c tests/test_i18n.c | $(BUILD)
 $(BUILD)/test_usb: src/usb_desc.c src/evstream.c tests/test_usb.c | $(BUILD)
 	cc $(HOST_CFLAGS) -o $@ $^
 
-test: $(BUILD)/test_usb $(BUILD)/test_lock $(BUILD)/test_config $(BUILD)/test_vpad $(BUILD)/test_crypto $(BUILD)/test_profiles $(BUILD)/test_host $(BUILD)/test_le $(BUILD)/test_web $(BUILD)/test_launcher $(BUILD)/test_i18n $(BUILD)/test_suspend
+# PS5 DualSense haptic PCM-to-rumble conversion.
+$(BUILD)/test_haptics: src/haptic_dsp.c tests/test_haptics.c | $(BUILD)
+	cc $(HOST_CFLAGS) -o $@ $^
+
+test: $(BUILD)/test_usb $(BUILD)/test_haptics $(BUILD)/test_lock $(BUILD)/test_config $(BUILD)/test_vpad $(BUILD)/test_crypto $(BUILD)/test_profiles $(BUILD)/test_host $(BUILD)/test_le $(BUILD)/test_web $(BUILD)/test_launcher $(BUILD)/test_i18n $(BUILD)/test_suspend
 	./$(BUILD)/test_usb
+	./$(BUILD)/test_haptics
 	./$(BUILD)/test_lock
 	./$(BUILD)/test_config
 	./$(BUILD)/test_vpad
@@ -92,6 +97,12 @@ test: $(BUILD)/test_usb $(BUILD)/test_lock $(BUILD)/test_config $(BUILD)/test_vp
 	./$(BUILD)/test_launcher
 	./$(BUILD)/test_i18n
 	./$(BUILD)/test_suspend
+
+# Run the real Bluetooth stack on a Linux PC (HCI_CHANNEL_USER) with the web UI.
+$(BUILD)/linux_test: $(CORE) $(WEB) tools/linux_test.c | $(BUILD)
+	cc $(HOST_CFLAGS) -o $@ $^
+
+linux-test: $(BUILD)/linux_test
 
 # Malformed input through every parser, under the sanitizers.
 SAN := -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer

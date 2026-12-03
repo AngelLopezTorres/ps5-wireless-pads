@@ -7,13 +7,14 @@ ELF   := dist/PadBridge-PS5-$(VERSION).elf
 BUILD := build/ps5
 
 CFLAGS  := -std=c11 -Wall -Wextra -O2 -Isrc
-LDLIBS  += -lScePad -lSceUserService -lSceSystemService -lSceAppInstUtil -ldl
+LDLIBS  += -lScePad -lSceUserService -lSceSystemService -ldl
 
 SRCS := src/util.c src/log.c src/crc32.c src/smp_crypto.c src/profiles.c src/generic.c \
         src/host.c src/le.c \
         src/web.c src/web_page.c src/i18n.c \
         src/config.c src/evstream.c src/hotkey.c src/lock.c src/instance.c src/netinfo.c src/usb_desc.c src/suspend.c \
-        src/hci_usb.c src/ps5_power.c src/ps5_ui.c src/ps5_apps.c src/ps5_sysinfo.c src/launcher.c src/icon_data.c src/ps5_vpad.c src/ps5_main.c
+        src/hci_usb.c src/ps5_power.c src/ps5_ui.c src/ps5_apps.c src/ps5_sysinfo.c src/launcher.c src/icon_data.c \
+        src/haptic_dsp.c src/ps5_haptics.c src/ps5_vpad.c src/ps5_main.c
 OBJS := $(patsubst src/%.c,$(BUILD)/%.o,$(SRCS))
 
 $(ELF): $(OBJS)

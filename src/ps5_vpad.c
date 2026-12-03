@@ -76,6 +76,7 @@ int32_t scePadClose(int32_t handle);
 int32_t scePadReadState(int32_t handle, ScePadData *data);
 int32_t scePadVirtualDeviceAddDevice(void *param, int32_t deviceType);
 int32_t scePadVirtualDeviceInsertData(int32_t handle, const void *data);
+int32_t scePadVirtualDeviceGetRemoteSetting(int32_t handle, void *setting);
 int32_t scePadVirtualDeviceDeleteDevice(int32_t handle);
 
 /* From the payload SDK (ps5/kernel.h). */
@@ -529,6 +530,18 @@ void vpad_poll(long now)
 int vpad_live(int slot)
 {
     return slot >= 0 && slot < HOST_MAX_PADS && g_slot[slot].st == VP_READY;
+}
+
+int32_t vpad_user(int slot)
+{
+    return vpad_live(slot) ? g_user : -1;
+}
+
+int32_t vpad_remote_setting(int slot, uint8_t *buf, size_t size)
+{
+    memset(buf, 0, size);
+    if (!vpad_live(slot)) return -1;
+    return scePadVirtualDeviceGetRemoteSetting(g_slot[slot].handle, buf);
 }
 
 /* One frame to the virtual pad: the pad's state, with PS added while the menu
