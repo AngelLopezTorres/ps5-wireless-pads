@@ -7,9 +7,9 @@ the start-up notification, on the web page, and in the binary
 
 ## 0.3.0-beta
 
-- Nintendo Switch 2 Pro Controller (`057e:2069`) over Bluetooth LE: custom 128-bit GATT discovery, pairing/handshake, common (`0x05`) and native (`0x09`) input reports, battery/motion, HD rumble output, web controller SVG, and Linux HCI test harness (`tools/linux_test.c`). Verified on PS5 firmware 13.60.
+- Nintendo Switch 2 Pro Controller (`057e:2069`) over Bluetooth LE: custom 128-bit GATT discovery, pairing/handshake, common (`0x05`) and native (`0x09`) input reports, battery/motion, HD Rumble 2 output, web controller SVG, and Linux HCI test harness (`tools/linux_test.c`). Verified on PS5 firmware 13.60.
 - In-game vibration forwarding:
-  - Native PS5 games: captures DualSense haptic PCM streams via `libSceAvcap2.sprx` (`sceAvcap2OpenHaptic` / `sceAvcap2ReadHaptic`) and splits each chunk into 3 chronological stereo dual-band (LF + HF) sub-frames with dynamic frequency tracking (`src/ps5_haptics.c`, `src/haptic_dsp.c`) — driving the Switch 2 Pro Controller's independent left/right HD Rumble 2 actuators as well as classic dual-motor pads. Verified on PS5 firmware 13.60.
+  - Native PS5 games: captures per-device DualSense haptic audio via `libSceAvcap2.sprx` (`sceAvcap2OpenHaptic` / `sceAvcap2ReadHaptic`, stereo IEEE-754 `float32` @ 1500 Hz, 42.67 ms chunks) matched by virtual DualSense `device_id`. Each chunk is split into 3 chronological ~14.2 ms packets (3 × ~4.7 ms sub-frames each) with a ~162 Hz LF/HF crossover, dynamic logarithmic frequency tracking, linear LRA amplitude scaling with combined headroom cap, and paced 14 ms streaming without blind BLE repeats (`src/ps5_haptics.c`, `src/haptic_dsp.c`). Full stereo dual-band HD Rumble 2 is enabled exclusively for the Switch 2 Pro Controller (`057e:2069`); other rumble-capable controllers receive classic dual-motor intensities. Verified on PS5 firmware 13.60.
   - PS4 games: reads classic motor values via `scePadVirtualDeviceGetRemoteSetting`.
 - Firmware 13.60 compatibility: resolve `libSceAppInstUtil` dynamically in `src/ps5_apps.c` instead of hard-linking it.
 

@@ -33,6 +33,7 @@ int  vpad_add(int slot);
 void vpad_poll(long now);
 int  vpad_live(int slot);
 int32_t vpad_user(int slot);
+int32_t vpad_device_id(int slot);
 int32_t vpad_remote_setting(int slot, uint8_t *buf, size_t size);
 
 void vpad_update(int slot, const pad_state *st);

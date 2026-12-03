@@ -1865,7 +1865,7 @@ void le_step(host_t *h, link_t *l, long now)
     if (e->gatt == G_DONE && !l->ready && (e->smp == SMP_DONE || e->bonded)) link_ready(h, l);
     if (l->ready) {
         init_tick(h, l, now);
-        if (l->prof->rumble_refresh_ms && (l->out.strong || l->out.weak || l->out.has_hd) &&
+        if (l->prof->rumble_refresh_ms && !l->out.has_hd && (l->out.strong || l->out.weak) &&
             now - l->t_out >= l->prof->rumble_refresh_ms)
             send_output(h, l);
     }

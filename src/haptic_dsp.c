@@ -2,22 +2,32 @@
 
 #include <string.h>
 
-/* PS5 Remote Play / libSceAvcap2 haptic PCM sample rate (Hz). */
-#define HAPTIC_SAMPLE_RATE 3000u
+/* PS5 libSceAvcap2 haptic stream format (verified from RemoteplayDaemon):
+ * 64 stereo float32 LE frames per 512-byte slot over 42.667 ms => 1500 Hz. */
+#define HAPTIC_SAMPLE_RATE 1500u
 
-/* Noise floor in int16 mean-absolute units (~0.15% of full scale). */
-#define HAPTIC_NOISE_FLOOR 50u
+/* 1-pole IIR low-pass coefficient for ~162 Hz -3 dB crossover at 1500 Hz:
+ * separates bass rumble (lp) from crisp high-frequency texture (hp). */
+#define HAPTIC_LP_ALPHA    0.48f
 
-/* Mean-absolute levels mapping to full perceptual output per band. Real
- * DualSense haptic waveforms spend most of their energy in 3%..25% mean-abs;
- * combined with a sqrt perceptual curve, subtle textures stay crisp while
- * heavy impacts hit full strength without saturating early. */
-#define HAPTIC_LF_FULL     6500u
-#define HAPTIC_HF_FULL     5500u
+/* Noise floor in normalized float32 mean-absolute units (~0.8% full scale).
+ * Rejects faint background dither/reverb tails so silent gaps between subtle
+ * pulses stay completely clean. */
+#define HAPTIC_NOISE_FLOOR 0.008f
 
-/* Maximum Switch 2 10-bit LRA amplitudes (safe headroom below 0x3FF). */
-#define SW2_LF_MAX_AMP     0x360u   /* ~84% */
-#define SW2_HF_MAX_AMP     0x2E0u   /* ~72% */
+/* Mean-absolute float32 levels mapping linearly to full actuator amplitude.
+ * A full-scale sine wave has mean_abs = 2/pi ~= 0.637; linear scaling keeps
+ * delicate UI clicks/dots soft and faithful while heavy hits still punch. */
+#define HAPTIC_LF_FULL     0.60f
+#define HAPTIC_HF_FULL     0.50f
+
+/* Switch 2 10-bit LRA amplitude bounds per band + combined headroom cap
+ * (LF and HF sum onto the same LRA per grip). */
+#define SW2_LF_MIN_AMP     0x018u   /* ~2.3% — crisp subtle tick */
+#define SW2_HF_MIN_AMP     0x014u   /* ~2.0% */
+#define SW2_LF_MAX_AMP     0x2C0u   /* ~69% */
+#define SW2_HF_MAX_AMP     0x220u   /* ~53% */
+#define SW2_TOTAL_MAX_AMP  0x300u   /* ~75% combined LF+HF headroom */
 
 /* Default resonant frequencies (Hz) when zero-crossing count is too low. */
 #define SW2_LF_DEFAULT_HZ  145u
@@ -29,38 +39,28 @@
 #define SW2_HF_MIN_HZ      200u
 #define SW2_HF_MAX_HZ      560u
 
-/* Integer square root (exact floor(sqrt(x))). */
-static uint32_t isqrt32(uint32_t x)
+static float read_f32_clamped(const uint8_t *p)
 {
-    uint32_t res = 0;
-    uint32_t bit = 1u << 30;
+    float x;
 
-    while (bit > x) bit >>= 2;
-    while (bit != 0) {
-        if (x >= res + bit) {
-            x -= res + bit;
-            res = (res >> 1) + bit;
-        } else {
-            res >>= 1;
-        }
-        bit >>= 2;
-    }
-    return res;
+    memcpy(&x, p, sizeof x);
+    /* Reject NaN / Inf safely without libm isnan/isfinite. */
+    if (!(x >= -1e6f && x <= 1e6f)) return 0.0f;
+    if (x < -1.0f) return -1.0f;
+    if (x > 1.0f) return 1.0f;
+    return x;
 }
 
-/* Maps mean-absolute band energy to 0..max_out using a sqrt perceptual curve. */
-static uint16_t scale_band(uint32_t mean_abs, uint32_t full_scale,
-                           uint32_t min_out, uint32_t max_out)
+static uint16_t scale_linear(float mean_abs, float full_scale,
+                             uint32_t min_out, uint32_t max_out)
 {
-    uint32_t num, norm16, curved, v;
+    float norm;
+    uint32_t v;
 
     if (mean_abs < HAPTIC_NOISE_FLOOR) return 0;
-    num = mean_abs - HAPTIC_NOISE_FLOOR;
-    if (num >= full_scale) return (uint16_t)max_out;
-    /* Scale to 0..65535 then sqrt -> 0..255 for smooth compression. */
-    norm16 = (num * 65535u) / full_scale;
-    curved = isqrt32(norm16);                       /* 0..255 */
-    v = min_out + (curved * (max_out - min_out)) / 255u;
+    norm = (mean_abs - HAPTIC_NOISE_FLOOR) / full_scale;
+    if (norm >= 1.0f) return (uint16_t)max_out;
+    v = min_out + (uint32_t)(norm * (float)(max_out - min_out) + 0.5f);
     return v > max_out ? (uint16_t)max_out : (uint16_t)v;
 }
 
@@ -70,131 +70,149 @@ static uint16_t estimate_hz(uint32_t crossings, size_t frames,
     uint32_t hz;
 
     if (crossings < 2 || frames == 0) return def_hz;
-    /* Full cycles = crossings / 2; Hz = (crossings * sample_rate) / (2 * frames). */
     hz = (crossings * HAPTIC_SAMPLE_RATE) / (uint32_t)(2 * frames);
     if (hz < min_hz) hz = min_hz;
     if (hz > max_hz) hz = max_hz;
     return (uint16_t)hz;
 }
 
-static int analyze_channel_slice(const uint8_t *pcm, size_t start, size_t count,
-                                 int ch_offset, int32_t *lp_state,
-                                 pad_hd_sample *out,
-                                 uint32_t *out_lf_mean, uint32_t *out_hf_mean)
+static void apply_headroom(pad_hd_sample *s)
 {
-    int32_t lp = *lp_state;
-    int32_t prev_lp = lp, prev_hp = 0;
-    uint32_t sum_lf = 0, sum_hf = 0;
+    uint32_t total = (uint32_t)s->lf_amp + (uint32_t)s->hf_amp;
+
+    if (total > SW2_TOTAL_MAX_AMP) {
+        s->lf_amp = (uint16_t)(((uint32_t)s->lf_amp * SW2_TOTAL_MAX_AMP) / total);
+        s->hf_amp = (uint16_t)(((uint32_t)s->hf_amp * SW2_TOTAL_MAX_AMP) / total);
+    }
+}
+
+/* Analyses one ~14.2 ms packet window (21..22 stereo float32 frames) into 3
+ * chronological ~4.7 ms sub-frames on one channel (ch_offset = 0 for L, 4 for R).
+ * Frequency is estimated over the full 14.2 ms packet window for stability,
+ * while amplitude is tracked per 4.7 ms sub-frame for razor-sharp transients. */
+static int analyze_packet_channel(const uint8_t *pcm, size_t pkt_start, size_t pkt_frames,
+                                  int ch_offset, float *lp_state,
+                                  pad_hd_sample out[3],
+                                  float *pkt_peak_lf, float *pkt_peak_hf,
+                                  float *chunk_peak_abs)
+{
+    float lp = *lp_state;
+    float prev_lp = lp, prev_hp = 0.0f;
+    float sub_lf[3] = { 0.0f, 0.0f, 0.0f };
+    float sub_hf[3] = { 0.0f, 0.0f, 0.0f };
+    size_t sub_cnt[3] = { 0, 0, 0 };
     uint32_t zc_lf = 0, zc_hf = 0;
+    uint16_t lf_hz, hf_hz;
     size_t i;
+    int s, active = 0;
 
-    for (i = 0; i < count; i++) {
-        size_t off = (start + i) * 4 + (size_t)ch_offset;
-        uint16_t u = (uint16_t)pcm[off] | ((uint16_t)pcm[off + 1] << 8);
-        int32_t x = (int16_t)u;
-        int32_t hp;
+    for (i = 0; i < pkt_frames; i++) {
+        size_t off = (pkt_start + i) * 8 + (size_t)ch_offset;
+        float x = read_f32_clamped(pcm + off);
+        float ax = x < 0.0f ? -x : x;
+        float hp, alp, ahp;
+        size_t slot = (i * 3) / pkt_frames;
 
-        /* 1-pole IIR low-pass at ~160 Hz (fs = 3000 Hz, alpha = 1/4 = 0.25):
-         * separates heavy bass rumble (lp) from crisp high-frequency texture (hp). */
-        lp += (x - lp) >> 2;
+        if (slot > 2) slot = 2;
+        if (ax > *chunk_peak_abs) *chunk_peak_abs = ax;
+
+        lp += HAPTIC_LP_ALPHA * (x - lp);
         hp = x - lp;
 
-        sum_lf += (uint32_t)(lp < 0 ? -lp : lp);
-        sum_hf += (uint32_t)(hp < 0 ? -hp : hp);
+        alp = lp < 0.0f ? -lp : lp;
+        ahp = hp < 0.0f ? -hp : hp;
+        sub_lf[slot] += alp;
+        sub_hf[slot] += ahp;
+        sub_cnt[slot]++;
 
         if (i > 0) {
-            if ((prev_lp < 0 && lp >= 0) || (prev_lp >= 0 && lp < 0)) zc_lf++;
-            if ((prev_hp < 0 && hp >= 0) || (prev_hp >= 0 && hp < 0)) zc_hf++;
+            if ((prev_lp < 0.0f && lp >= 0.0f) || (prev_lp >= 0.0f && lp < 0.0f)) zc_lf++;
+            if ((prev_hp < 0.0f && hp >= 0.0f) || (prev_hp >= 0.0f && hp < 0.0f)) zc_hf++;
         }
         prev_lp = lp;
         prev_hp = hp;
     }
     *lp_state = lp;
 
-    {
-        uint32_t mean_lf = count ? sum_lf / (uint32_t)count : 0;
-        uint32_t mean_hf = count ? sum_hf / (uint32_t)count : 0;
-
-        *out_lf_mean = mean_lf;
-        *out_hf_mean = mean_hf;
-
-        out->lf_amp = scale_band(mean_lf, HAPTIC_LF_FULL, 0x050u, SW2_LF_MAX_AMP);
-        out->hf_amp = scale_band(mean_hf, HAPTIC_HF_FULL, 0x040u, SW2_HF_MAX_AMP);
-        out->lf_freq = out->lf_amp
-                       ? estimate_hz(zc_lf, count, SW2_LF_MIN_HZ, SW2_LF_MAX_HZ, SW2_LF_DEFAULT_HZ)
-                       : SW2_LF_DEFAULT_HZ;
-        out->hf_freq = out->hf_amp
-                       ? estimate_hz(zc_hf, count, SW2_HF_MIN_HZ, SW2_HF_MAX_HZ, SW2_HF_DEFAULT_HZ)
-                       : SW2_HF_DEFAULT_HZ;
-        return (out->lf_amp | out->hf_amp) != 0;
-    }
-}
-
-int haptic_pcm_analyze(haptic_dsp_state *st, const uint8_t *pcm, size_t len,
-                       pad_hd_frame *hd, uint8_t *strong, uint8_t *weak)
-{
-    haptic_dsp_state local = { 0, 0 };
-    pad_hd_frame tmp;
-    size_t frames = len / 4;
-    size_t s;
-    uint32_t peak_lf = 0, peak_hf = 0;
-    int active = 0;
-
-    if (!st) st = &local;
-    if (!hd) hd = &tmp;
-    memset(hd, 0, sizeof *hd);
-    if (strong) *strong = 0;
-    if (weak) *weak = 0;
-    if (!pcm || frames == 0) return 0;
+    lf_hz = estimate_hz(zc_lf, pkt_frames, SW2_LF_MIN_HZ, SW2_LF_MAX_HZ, SW2_LF_DEFAULT_HZ);
+    hf_hz = estimate_hz(zc_hf, pkt_frames, SW2_HF_MIN_HZ, SW2_HF_MAX_HZ, SW2_HF_DEFAULT_HZ);
 
     for (s = 0; s < 3; s++) {
-        size_t start = (frames * s) / 3;
-        size_t end = (frames * (s + 1)) / 3;
+        float mean_lf = sub_cnt[s] ? sub_lf[s] / (float)sub_cnt[s] : 0.0f;
+        float mean_hf = sub_cnt[s] ? sub_hf[s] / (float)sub_cnt[s] : 0.0f;
+
+        if (mean_lf > *pkt_peak_lf) *pkt_peak_lf = mean_lf;
+        if (mean_hf > *pkt_peak_hf) *pkt_peak_hf = mean_hf;
+
+        out[s].lf_amp = scale_linear(mean_lf, HAPTIC_LF_FULL, SW2_LF_MIN_AMP, SW2_LF_MAX_AMP);
+        out[s].hf_amp = scale_linear(mean_hf, HAPTIC_HF_FULL, SW2_HF_MIN_AMP, SW2_HF_MAX_AMP);
+        apply_headroom(&out[s]);
+        out[s].lf_freq = out[s].lf_amp ? lf_hz : SW2_LF_DEFAULT_HZ;
+        out[s].hf_freq = out[s].hf_amp ? hf_hz : SW2_HF_DEFAULT_HZ;
+        if (out[s].lf_amp || out[s].hf_amp) active = 1;
+    }
+    return active;
+}
+
+int haptic_pcm_analyze_chunk(haptic_dsp_state *st, const uint8_t *pcm, size_t len,
+                             haptic_packet out[HAPTIC_PACKETS_PER_CHUNK],
+                             unsigned *peak_l_milli, unsigned *peak_r_milli)
+{
+    haptic_dsp_state local = { 0.0f, 0.0f };
+    size_t frames = len / 8;
+    float pk_l = 0.0f, pk_r = 0.0f;
+    int p, produced = 0;
+
+    if (out) memset(out, 0, sizeof(haptic_packet) * HAPTIC_PACKETS_PER_CHUNK);
+    if (peak_l_milli) *peak_l_milli = 0;
+    if (peak_r_milli) *peak_r_milli = 0;
+    if (!pcm || !out || frames == 0) return 0;
+    if (!st) st = &local;
+
+    for (p = 0; p < HAPTIC_PACKETS_PER_CHUNK; p++) {
+        size_t start = (frames * (size_t)p) / HAPTIC_PACKETS_PER_CHUNK;
+        size_t end = (frames * (size_t)(p + 1)) / HAPTIC_PACKETS_PER_CHUNK;
         size_t count = end > start ? end - start : 0;
-        uint32_t lf_l = 0, hf_l = 0, lf_r = 0, hf_r = 0;
+        float peak_lf = 0.0f, peak_hf = 0.0f;
+        int act = 0;
 
-        if (count == 0) {
-            /* Very short buffer (< 3 frames): repeat the first valid slice. */
-            if (s > 0) {
-                hd->left[s] = hd->left[s - 1];
-                hd->right[s] = hd->right[s - 1];
-            }
-            continue;
-        }
-        active |= analyze_channel_slice(pcm, start, count, 0, &st->lp_l,
-                                        &hd->left[s], &lf_l, &hf_l);
-        active |= analyze_channel_slice(pcm, start, count, 2, &st->lp_r,
-                                        &hd->right[s], &lf_r, &hf_r);
-
-        if (lf_l > peak_lf) peak_lf = lf_l;
-        if (lf_r > peak_lf) peak_lf = lf_r;
-        if (hf_l > peak_hf) peak_hf = hf_l;
-        if (hf_r > peak_hf) peak_hf = hf_r;
+        if (count == 0) continue;
+        act |= analyze_packet_channel(pcm, start, count, 0, &st->lp_l,
+                                      out[produced].hd.left, &peak_lf, &peak_hf, &pk_l);
+        act |= analyze_packet_channel(pcm, start, count, 4, &st->lp_r,
+                                      out[produced].hd.right, &peak_lf, &peak_hf, &pk_r);
+        out[produced].strong = (uint8_t)scale_linear(peak_lf, HAPTIC_LF_FULL, 12u, 255u);
+        out[produced].weak   = (uint8_t)scale_linear(peak_hf, HAPTIC_HF_FULL, 12u, 255u);
+        out[produced].active = (uint8_t)(act ? 1 : 0);
+        produced++;
     }
 
-    if (strong) *strong = (uint8_t)scale_band(peak_lf, HAPTIC_LF_FULL, 24u, 255u);
-    if (weak)   *weak   = (uint8_t)scale_band(peak_hf, HAPTIC_HF_FULL, 24u, 255u);
-    return active;
+    if (peak_l_milli) *peak_l_milli = (unsigned)(pk_l * 1000.0f + 0.5f);
+    if (peak_r_milli) *peak_r_milli = (unsigned)(pk_r * 1000.0f + 0.5f);
+    return produced;
 }
 
 int haptic_pcm_to_rumble(const uint8_t *pcm, size_t len, uint8_t *left, uint8_t *right)
 {
-    pad_hd_frame hd;
+    haptic_packet pkts[HAPTIC_PACKETS_PER_CHUNK];
     uint32_t max_l = 0, max_r = 0;
-    int s, active;
+    int n, p, s, active = 0;
 
     if (left) *left = 0;
     if (right) *right = 0;
-    active = haptic_pcm_analyze(NULL, pcm, len, &hd, NULL, NULL);
-    for (s = 0; s < 3; s++) {
-        uint32_t ml = ((uint32_t)hd.left[s].lf_amp * 255u) / SW2_LF_MAX_AMP;
-        uint32_t mh = ((uint32_t)hd.left[s].hf_amp * 255u) / SW2_HF_MAX_AMP;
-        uint32_t mr = ((uint32_t)hd.right[s].lf_amp * 255u) / SW2_LF_MAX_AMP;
-        uint32_t mrh = ((uint32_t)hd.right[s].hf_amp * 255u) / SW2_HF_MAX_AMP;
-        if (mh > ml) ml = mh;
-        if (mrh > mr) mr = mrh;
-        if (ml > max_l) max_l = ml;
-        if (mr > max_r) max_r = mr;
+    n = haptic_pcm_analyze_chunk(NULL, pcm, len, pkts, NULL, NULL);
+    for (p = 0; p < n; p++) {
+        if (pkts[p].active) active = 1;
+        for (s = 0; s < 3; s++) {
+            uint32_t ml = ((uint32_t)pkts[p].hd.left[s].lf_amp * 255u) / SW2_LF_MAX_AMP;
+            uint32_t mh = ((uint32_t)pkts[p].hd.left[s].hf_amp * 255u) / SW2_HF_MAX_AMP;
+            uint32_t mr = ((uint32_t)pkts[p].hd.right[s].lf_amp * 255u) / SW2_LF_MAX_AMP;
+            uint32_t mrh = ((uint32_t)pkts[p].hd.right[s].hf_amp * 255u) / SW2_HF_MAX_AMP;
+            if (mh > ml) ml = mh;
+            if (mrh > mr) mr = mrh;
+            if (ml > max_l) max_l = ml;
+            if (mr > max_r) max_r = mr;
+        }
     }
     if (left) *left = max_l > 255u ? 255u : (uint8_t)max_l;
     if (right) *right = max_r > 255u ? 255u : (uint8_t)max_r;

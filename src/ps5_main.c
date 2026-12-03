@@ -160,20 +160,18 @@ static char g_slot_name[HOST_MAX_PADS][48];
  * (libSceAvcap2, full stereo dual-band HD Rumble 2) and PS4 classic rumble
  * (scePadVirtualDeviceGetRemoteSetting). */
 typedef struct {
-    uint8_t  strong, weak;
-    uint8_t  ps4_strong, ps4_weak;
-    uint32_t last_hd_seq;
-    long     remote_at;
-    long     sent_at;
-    int      active;
-    int      was_hd;
+    uint8_t strong, weak;
+    uint8_t ps4_strong, ps4_weak;
+    long    remote_at;
+    long    sent_at;
+    int     active;
+    int     was_hd;
 } rumble_state;
 
 static rumble_state g_rumble[HOST_MAX_PADS];
 
 #define T_REMOTE_MS       16
 #define T_RUMBLE_SEND_MS  16
-#define T_HAPTIC_SEND_MS  12
 #define RUMBLE_DELTA      8
 
 static void rumble_poll(long now)
@@ -191,7 +189,7 @@ static void rumble_poll(long now)
         rumble_state *rs = &g_rumble[i];
         pad_hd_frame hd;
         uint8_t h_strong = 0, h_weak = 0;
-        uint32_t hd_seq = 0;
+        int hd_new = 0;
         int has_hd;
 
         if (!vpad_live(i)) {
@@ -207,16 +205,14 @@ static void rumble_poll(long now)
             }
         }
 
-        has_hd = haptics_get(vpad_user(i), now, &hd, &h_strong, &h_weak, &hd_seq);
+        has_hd = haptics_step(vpad_device_id(i), now, &hd, &h_strong, &h_weak, &hd_new);
         if (has_hd && host_has_hd_rumble(g_host, i)) {
-            /* Switch 2 Pro Controller: push every fresh 3-subframe stereo
-             * dual-band HD Rumble 2 packet cleanly to the pad. */
-            if (!rs->active || !rs->was_hd ||
-                (hd_seq != rs->last_hd_seq && now - rs->sent_at >= T_HAPTIC_SEND_MS)) {
+            /* Switch 2 Pro Controller: send each ~14 ms chronological 3-subframe
+             * stereo dual-band HD Rumble 2 packet once (no blind repeats). */
+            if (!rs->active || !rs->was_hd || hd_new) {
                 host_set_haptics(g_host, i, h_strong, h_weak, &hd);
                 rs->strong = h_strong;
                 rs->weak = h_weak;
-                rs->last_hd_seq = hd_seq;
                 rs->active = 1;
                 rs->was_hd = 1;
                 rs->sent_at = now;

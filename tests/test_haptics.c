@@ -1,4 +1,4 @@
-/* Unit tests for PS5 DualSense haptic PCM -> HD Rumble 2 DSP (src/haptic_dsp.c). */
+/* Unit tests for PS5 DualSense float32 haptic PCM -> HD Rumble 2 DSP (src/haptic_dsp.c). */
 #include "../src/haptic_dsp.h"
 
 #include <stdint.h>
@@ -8,109 +8,123 @@
 static int g_fail;
 #define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); g_fail++; } } while (0)
 
-static void put_s16(uint8_t *p, int16_t v)
+static void put_f32(uint8_t *p, float v)
 {
-    uint16_t u = (uint16_t)v;
-    p[0] = (uint8_t)(u & 0xFFu);
-    p[1] = (uint8_t)(u >> 8);
+    memcpy(p, &v, sizeof v);
 }
 
-static void fill_stereo(uint8_t *buf, size_t frames, int16_t l, int16_t r)
+static void fill_stereo_f32(uint8_t *buf, size_t frames, float l, float r)
 {
     size_t i;
 
     for (i = 0; i < frames; i++) {
-        put_s16(buf + 4 * i, l);
-        put_s16(buf + 4 * i + 2, r);
+        put_f32(buf + 8 * i, l);
+        put_f32(buf + 8 * i + 4, r);
     }
 }
 
 /* Generates a simple square wave at `hz` on left (`amp_l`) and right (`amp_r`)
- * at 3000 Hz sample rate. */
-static void fill_wave(uint8_t *buf, size_t start, size_t count,
-                      unsigned hz_l, int16_t amp_l, unsigned hz_r, int16_t amp_r)
+ * at 1500 Hz sample rate (64 stereo float32 frames = 512 bytes = 42.67 ms). */
+static void fill_wave_f32(uint8_t *buf, size_t start, size_t count,
+                          unsigned hz_l, float amp_l, unsigned hz_r, float amp_r)
 {
     size_t i;
 
     for (i = 0; i < count; i++) {
         size_t idx = start + i;
-        int16_t sl = 0, sr = 0;
-        if (amp_l && hz_l) {
-            unsigned half = 3000u / (2u * hz_l);
+        float sl = 0.0f, sr = 0.0f;
+        if (amp_l > 0.0f && hz_l) {
+            unsigned half = 1500u / (2u * hz_l);
             if (!half) half = 1;
             sl = ((idx / half) & 1u) ? -amp_l : amp_l;
         }
-        if (amp_r && hz_r) {
-            unsigned half = 3000u / (2u * hz_r);
+        if (amp_r > 0.0f && hz_r) {
+            unsigned half = 1500u / (2u * hz_r);
             if (!half) half = 1;
             sr = ((idx / half) & 1u) ? -amp_r : amp_r;
         }
-        put_s16(buf + 4 * idx, sl);
-        put_s16(buf + 4 * idx + 2, sr);
+        put_f32(buf + 8 * idx, sl);
+        put_f32(buf + 8 * idx + 4, sr);
     }
 }
 
 int main(void)
 {
     uint8_t pcm[512];
-    pad_hd_frame hd;
+    haptic_packet pkts[HAPTIC_PACKETS_PER_CHUNK];
     haptic_dsp_state st;
-    uint8_t l = 99, r = 99, strong = 99, weak = 99;
+    unsigned pk_l = 0, pk_r = 0;
+    uint8_t l = 99, r = 99;
+    int n;
 
     printf("haptic_dsp: silence and noise floor\n");
     memset(pcm, 0, sizeof pcm);
     memset(&st, 0, sizeof st);
-    CHECK(haptic_pcm_analyze(&st, pcm, sizeof pcm, &hd, &strong, &weak) == 0);
-    CHECK(strong == 0 && weak == 0);
-    CHECK(hd.left[0].lf_amp == 0 && hd.left[0].hf_amp == 0);
-    CHECK(hd.right[2].lf_amp == 0 && hd.right[2].hf_amp == 0);
+    n = haptic_pcm_analyze_chunk(&st, pcm, sizeof pcm, pkts, &pk_l, &pk_r);
+    CHECK(n == 3 && pk_l == 0 && pk_r == 0);
+    CHECK(!pkts[0].active && !pkts[1].active && !pkts[2].active);
+    CHECK(pkts[0].strong == 0 && pkts[0].weak == 0);
 
-    fill_stereo(pcm, 128, 30, -35);
+    /* Subtle float32 background dither (< 0.008f) must stay completely silent. */
+    fill_stereo_f32(pcm, 64, 0.004f, -0.005f);
     CHECK(haptic_pcm_to_rumble(pcm, sizeof pcm, &l, &r) == 0);
     CHECK(l == 0 && r == 0);
 
     printf("haptic_dsp: stereo independence (left-only bass vs right-only treble)\n");
     memset(pcm, 0, sizeof pcm);
     memset(&st, 0, sizeof st);
-    /* Left: ~80 Hz bass wave; Right: silent. */
-    fill_wave(pcm, 0, 128, 80, 4000, 0, 0);
-    CHECK(haptic_pcm_analyze(&st, pcm, sizeof pcm, &hd, &strong, &weak) == 1);
-    CHECK(hd.left[1].lf_amp > 0x150 && hd.left[1].lf_freq >= 60 && hd.left[1].lf_freq <= 120);
-    CHECK(hd.right[1].lf_amp == 0 && hd.right[1].hf_amp == 0);
-    CHECK(strong > 100);
+    /* Left: ~90 Hz bass wave; Right: silent. */
+    fill_wave_f32(pcm, 0, 64, 90, 0.35f, 0, 0.0f);
+    n = haptic_pcm_analyze_chunk(&st, pcm, sizeof pcm, pkts, &pk_l, &pk_r);
+    CHECK(n == 3 && pkts[1].active && pk_l >= 340 && pk_r == 0);
+    CHECK(pkts[1].hd.left[1].lf_amp > 0x0C0 && pkts[1].hd.left[1].lf_freq >= 60 && pkts[1].hd.left[1].lf_freq <= 140);
+    CHECK(pkts[1].hd.right[1].lf_amp == 0 && pkts[1].hd.right[1].hf_amp == 0);
+    CHECK(pkts[1].strong > 80);
 
     /* Right: ~375 Hz high-frequency texture; Left: silent. */
     memset(pcm, 0, sizeof pcm);
     memset(&st, 0, sizeof st);
-    fill_wave(pcm, 0, 128, 0, 0, 375, 4000);
-    CHECK(haptic_pcm_analyze(&st, pcm, sizeof pcm, &hd, &strong, &weak) == 1);
-    CHECK(hd.left[1].lf_amp == 0 && hd.left[1].hf_amp == 0);
-    CHECK(hd.right[1].hf_amp > 0x150 && hd.right[1].hf_freq >= 280 && hd.right[1].hf_freq <= 460);
-    CHECK(weak > 100);
+    fill_wave_f32(pcm, 0, 64, 0, 0.0f, 375, 0.35f);
+    n = haptic_pcm_analyze_chunk(&st, pcm, sizeof pcm, pkts, &pk_l, &pk_r);
+    CHECK(n == 3 && pkts[1].active && pk_l == 0 && pk_r >= 340);
+    CHECK(pkts[1].hd.left[1].lf_amp == 0 && pkts[1].hd.left[1].hf_amp == 0);
+    CHECK(pkts[1].hd.right[1].hf_amp > 0x0A0 && pkts[1].hd.right[1].hf_freq >= 260 && pkts[1].hd.right[1].hf_freq <= 480);
+    CHECK(pkts[1].weak > 80);
 
-    printf("haptic_dsp: 3 chronological sub-frames track burst timing\n");
+    printf("haptic_dsp: 3 chronological packets isolate brief dots cleanly\n");
     memset(pcm, 0, sizeof pcm);
     memset(&st, 0, sizeof st);
-    /* Silent for first 2/3, loud burst in final 1/3. */
-    fill_wave(pcm, 85, 43, 120, 5000, 300, 5000);
-    CHECK(haptic_pcm_analyze(&st, pcm, sizeof pcm, &hd, &strong, &weak) == 1);
-    CHECK(hd.left[0].lf_amp == 0 && hd.right[0].hf_amp == 0);
-    CHECK(hd.left[1].lf_amp == 0 && hd.right[1].hf_amp == 0);
-    CHECK(hd.left[2].lf_amp > 0x150 && hd.right[2].hf_amp > 0x100);
+    /* Brief pulse only inside packet 2 (frames 42..63); packets 0 and 1 stay silent. */
+    fill_wave_f32(pcm, 42, 22, 120, 0.30f, 300, 0.30f);
+    n = haptic_pcm_analyze_chunk(&st, pcm, sizeof pcm, pkts, &pk_l, &pk_r);
+    CHECK(n == 3);
+    CHECK(!pkts[0].active && !pkts[1].active && pkts[2].active);
+    CHECK(pkts[2].hd.left[1].lf_amp > 0x080 && pkts[2].hd.right[1].hf_amp > 0x060);
 
-    printf("haptic_dsp: subtle tap clears perceptual floor, loud hit clamps safely\n");
-    fill_stereo(pcm, 128, 120, -120);
-    CHECK(haptic_pcm_to_rumble(pcm, sizeof pcm, &l, &r) == 1);
-    CHECK(l >= 20 && r >= 20 && l < 120 && r < 120);
+    printf("haptic_dsp: delicate dot stays soft, loud hit obeys combined headroom\n");
+    memset(pcm, 0, sizeof pcm);
+    memset(&st, 0, sizeof st);
+    fill_stereo_f32(pcm, 64, 0.03f, -0.03f);
+    n = haptic_pcm_analyze_chunk(&st, pcm, sizeof pcm, pkts, &pk_l, &pk_r);
+    CHECK(n == 3 && pkts[1].active);
+    /* Soft 3% signal must stay gentle (< 0x060), not slam full scale. */
+    CHECK(pkts[1].hd.left[1].lf_amp >= 0x018 && pkts[1].hd.left[1].lf_amp < 0x060);
+    CHECK(pkts[1].hd.right[1].lf_amp >= 0x018 && pkts[1].hd.right[1].lf_amp < 0x060);
 
-    fill_wave(pcm, 0, 128, 100, 30000, 400, 30000);
-    CHECK(haptic_pcm_analyze(NULL, pcm, sizeof pcm, &hd, &strong, &weak) == 1);
-    CHECK(hd.left[1].lf_amp <= 0x360 && hd.right[1].hf_amp <= 0x2E0);
-    CHECK(strong == 255 && weak == 255);
+    fill_wave_f32(pcm, 0, 64, 100, 1.0f, 375, 1.0f);
+    n = haptic_pcm_analyze_chunk(NULL, pcm, sizeof pcm, pkts, &pk_l, &pk_r);
+    CHECK(n == 3 && pkts[1].active);
+    CHECK(pkts[1].hd.left[1].lf_amp + pkts[1].hd.left[1].hf_amp <= 0x300);
+    CHECK(pkts[1].hd.right[1].lf_amp + pkts[1].hd.right[1].hf_amp <= 0x300);
+    CHECK(pkts[1].strong == 255 && pkts[1].weak == 255);
 
-    printf("haptic_dsp: empty / short input\n");
+    printf("haptic_dsp: NaN / Inf and empty / short input safety\n");
+    memset(pcm, 0xFF, sizeof pcm);  /* all NaNs */
+    memset(&st, 0, sizeof st);
+    n = haptic_pcm_analyze_chunk(&st, pcm, sizeof pcm, pkts, &pk_l, &pk_r);
+    CHECK(n == 3 && !pkts[0].active && !pkts[1].active && !pkts[2].active);
     CHECK(haptic_pcm_to_rumble(NULL, 512, &l, &r) == 0 && l == 0 && r == 0);
-    CHECK(haptic_pcm_to_rumble(pcm, 3, &l, &r) == 0 && l == 0 && r == 0);
+    CHECK(haptic_pcm_to_rumble(pcm, 7, &l, &r) == 0 && l == 0 && r == 0);
 
     printf(g_fail ? "%d check(s) failed\n" : "all haptic checks passed\n", g_fail);
     return g_fail != 0;

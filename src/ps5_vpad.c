@@ -537,6 +537,11 @@ int32_t vpad_user(int slot)
     return vpad_live(slot) ? g_user : -1;
 }
 
+int32_t vpad_device_id(int slot)
+{
+    return vpad_live(slot) ? g_slot[slot].handle : -1;
+}
+
 int32_t vpad_remote_setting(int slot, uint8_t *buf, size_t size)
 {
     memset(buf, 0, size);

@@ -20,7 +20,9 @@
 #define AVCAP2_HAPTIC_SLOT_SIZE 512
 
 #define T_REOPEN_MS             1000
-#define T_HOLD_MS               90
+#define HAPTIC_PKT_MS           14      /* 42.67 ms chunk / 3 chronological packets */
+#define HAPTIC_STALE_MS         24      /* expire cleanly if stream goes silent */
+#define HAPTIC_Q_CAP            6       /* up to 2 chunks (85 ms) buffered */
 #define MAX_READS_PER_TICK      16
 
 /* From libkernel and ps5-payload-sdk (ps5/kernel.h). */
@@ -47,7 +49,7 @@ _Static_assert(sizeof(avcap2_haptic_buf) == 0x808, "avcap2_haptic_buf must be 0x
 
 typedef struct {
     uint64_t size;                                                  /* 0x18 */
-    int32_t  user_id[AVCAP2_HAPTIC_SLOTS];
+    int32_t  device_id[AVCAP2_HAPTIC_SLOTS];
 } avcap2_haptic_info;
 
 _Static_assert(sizeof(avcap2_haptic_info) == 0x18, "avcap2_haptic_info must be 0x18 bytes");
@@ -75,14 +77,14 @@ static int   g_last_err;
 static int   g_logged_sample;
 
 typedef struct {
-    int32_t          user_id;
-    int              active;
-    uint8_t          strong;
-    uint8_t          weak;
-    uint32_t         seq;
-    long             updated_at;
-    pad_hd_frame     hd;
+    int32_t          device_id;
     haptic_dsp_state dsp;
+    haptic_packet    q[HAPTIC_Q_CAP];
+    int              q_head;
+    int              q_len;
+    haptic_packet    cur;
+    int              has_cur;
+    long             cur_at;
 } haptic_slot;
 
 static haptic_slot g_slots[AVCAP2_HAPTIC_SLOTS];
@@ -100,7 +102,20 @@ static void reset_slots(void)
     int i;
 
     memset(g_slots, 0, sizeof g_slots);
-    for (i = 0; i < AVCAP2_HAPTIC_SLOTS; i++) g_slots[i].user_id = -1;
+    for (i = 0; i < AVCAP2_HAPTIC_SLOTS; i++) g_slots[i].device_id = -1;
+}
+
+static void slot_push(haptic_slot *s, const haptic_packet *pkt)
+{
+    int tail;
+
+    if (s->q_len >= HAPTIC_Q_CAP) {
+        s->q_head = (s->q_head + 1) % HAPTIC_Q_CAP;
+        s->q_len--;
+    }
+    tail = (s->q_head + s->q_len) % HAPTIC_Q_CAP;
+    s->q[tail] = *pkt;
+    s->q_len++;
 }
 
 int haptics_init(void)
@@ -148,6 +163,7 @@ void haptics_close(void)
     g_started = 0;
     g_handle = NULL;
     g_inited = 0;
+    g_logged_sample = 0;
     reset_slots();
 }
 
@@ -195,28 +211,9 @@ fail:
     return 0;
 }
 
-static unsigned hd_energy(const pad_hd_frame *hd)
-{
-    unsigned sum = 0;
-    int s;
-
-    for (s = 0; s < 3; s++) {
-        sum += hd->left[s].lf_amp + hd->left[s].hf_amp
-             + hd->right[s].lf_amp + hd->right[s].hf_amp;
-    }
-    return sum;
-}
-
 void haptics_poll(long now, int active)
 {
     int reads, k;
-    int seen[AVCAP2_HAPTIC_SLOTS] = { 0 };
-    int32_t seen_uid[AVCAP2_HAPTIC_SLOTS] = { -1, -1, -1, -1 };
-    int tick_active[AVCAP2_HAPTIC_SLOTS] = { 0 };
-    uint8_t tick_strong[AVCAP2_HAPTIC_SLOTS] = { 0 };
-    uint8_t tick_weak[AVCAP2_HAPTIC_SLOTS] = { 0 };
-    unsigned tick_energy[AVCAP2_HAPTIC_SLOTS] = { 0 };
-    pad_hd_frame tick_hd[AVCAP2_HAPTIC_SLOTS];
 
     if (!g_loaded) return;
     if (!active) {
@@ -231,7 +228,6 @@ void haptics_poll(long now, int active)
         return;
     }
 
-    memset(tick_hd, 0, sizeof tick_hd);
     for (reads = 0; reads < MAX_READS_PER_TICK; reads++) {
         avcap2_haptic_buf buf;
         avcap2_haptic_info info;
@@ -257,86 +253,73 @@ void haptics_poll(long now, int active)
         if (r == 0) break;
 
         for (k = 0; k < AVCAP2_HAPTIC_SLOTS; k++) {
-            pad_hd_frame hd;
-            uint8_t st = 0, wk = 0;
-            unsigned energy;
-            int nz;
+            haptic_slot *s = &g_slots[k];
+            haptic_packet pkts[HAPTIC_PACKETS_PER_CHUNK];
+            unsigned pk_l = 0, pk_r = 0;
+            int n, p;
 
-            if (info.user_id[k] == -1) continue;
-            if (g_slots[k].user_id != info.user_id[k]) {
-                g_slots[k].dsp.lp_l = 0;
-                g_slots[k].dsp.lp_r = 0;
+            if (info.device_id[k] == -1) continue;
+            if (s->device_id != info.device_id[k]) {
+                memset(s, 0, sizeof *s);
+                s->device_id = info.device_id[k];
             }
-            nz = haptic_pcm_analyze(&g_slots[k].dsp, buf.slot[k],
-                                    AVCAP2_HAPTIC_SLOT_SIZE, &hd, &st, &wk);
-            energy = nz ? hd_energy(&hd) : 0u;
-            seen[k] = 1;
-            seen_uid[k] = info.user_id[k];
-
-            /* Keep the most energetic frame within this 4 ms tick so brief
-             * haptic clicks are never overwritten by a trailing silent frame. */
-            if (!tick_active[k] || energy >= tick_energy[k]) {
-                tick_active[k] = nz;
-                tick_strong[k] = st;
-                tick_weak[k] = wk;
-                tick_energy[k] = energy;
-                tick_hd[k] = hd;
-            }
-
-            if (nz && !g_logged_sample) {
-                const uint8_t *p = buf.slot[k];
-                g_logged_sample = 1;
-                log_line("haptics: first signal r=%d slot=%d user=%#x -> "
-                         "L(lf=%u@%uHz hf=%u@%uHz) R(lf=%u@%uHz hf=%u@%uHz) "
-                         "raw=%02x%02x%02x%02x %02x%02x%02x%02x",
-                         r, k, (unsigned)info.user_id[k],
-                         hd.left[0].lf_amp, hd.left[0].lf_freq,
-                         hd.left[0].hf_amp, hd.left[0].hf_freq,
-                         hd.right[0].lf_amp, hd.right[0].lf_freq,
-                         hd.right[0].hf_amp, hd.right[0].hf_freq,
-                         p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+            n = haptic_pcm_analyze_chunk(&s->dsp, buf.slot[k], AVCAP2_HAPTIC_SLOT_SIZE,
+                                         pkts, &pk_l, &pk_r);
+            for (p = 0; p < n; p++) {
+                slot_push(s, &pkts[p]);
+                if (pkts[p].active && !g_logged_sample) {
+                    const pad_hd_frame *hd = &pkts[p].hd;
+                    g_logged_sample = 1;
+                    log_line("haptics: first signal r=%d slot=%d dev=%#x -> "
+                             "L(lf=%u@%uHz hf=%u@%uHz) R(lf=%u@%uHz hf=%u@%uHz) "
+                             "pk=%u/%u",
+                             r, k, (unsigned)info.device_id[k],
+                             hd->left[0].lf_amp, hd->left[0].lf_freq,
+                             hd->left[0].hf_amp, hd->left[0].hf_freq,
+                             hd->right[0].lf_amp, hd->right[0].lf_freq,
+                             hd->right[0].hf_amp, hd->right[0].hf_freq,
+                             pk_l, pk_r);
+                }
             }
         }
     }
-
-    for (k = 0; k < AVCAP2_HAPTIC_SLOTS; k++) {
-        if (!seen[k]) continue;
-        g_slots[k].user_id = seen_uid[k];
-        g_slots[k].active = tick_active[k];
-        g_slots[k].strong = tick_strong[k];
-        g_slots[k].weak = tick_weak[k];
-        g_slots[k].hd = tick_hd[k];
-        g_slots[k].updated_at = now;
-        g_slots[k].seq++;
-    }
 }
 
-int haptics_get(int32_t user_id, long now, pad_hd_frame *hd,
-                uint8_t *strong, uint8_t *weak, uint32_t *seq)
+int haptics_step(int32_t device_id, long now, pad_hd_frame *hd,
+                 uint8_t *strong, uint8_t *weak, int *is_new)
 {
-    int i, best = -1;
-    unsigned best_energy = 0;
+    int i;
+    haptic_slot *s = NULL;
 
     if (hd) memset(hd, 0, sizeof *hd);
     if (strong) *strong = 0;
     if (weak) *weak = 0;
-    if (seq) *seq = 0;
-    if (!g_started || user_id == -1) return 0;
+    if (is_new) *is_new = 0;
+    if (!g_started || device_id == -1) return 0;
 
     for (i = 0; i < AVCAP2_HAPTIC_SLOTS; i++) {
-        unsigned e;
-        if (g_slots[i].user_id != user_id || !g_slots[i].active) continue;
-        if (now - g_slots[i].updated_at > T_HOLD_MS) continue;
-        e = hd_energy(&g_slots[i].hd);
-        if (best < 0 || e > best_energy) {
-            best = i;
-            best_energy = e;
+        if (g_slots[i].device_id == device_id) {
+            s = &g_slots[i];
+            break;
         }
     }
-    if (best < 0) return 0;
-    if (hd) *hd = g_slots[best].hd;
-    if (strong) *strong = g_slots[best].strong;
-    if (weak) *weak = g_slots[best].weak;
-    if (seq) *seq = g_slots[best].seq;
+    if (!s) return 0;
+
+    if (s->q_len > 0 && (!s->has_cur || now - s->cur_at >= HAPTIC_PKT_MS)) {
+        s->cur = s->q[s->q_head];
+        s->q_head = (s->q_head + 1) % HAPTIC_Q_CAP;
+        s->q_len--;
+        s->has_cur = 1;
+        s->cur_at = now;
+        if (is_new) *is_new = 1;
+    } else if (s->has_cur && s->q_len == 0 && now - s->cur_at >= HAPTIC_STALE_MS) {
+        s->has_cur = 0;
+        memset(&s->cur, 0, sizeof s->cur);
+    }
+
+    if (!s->has_cur || !s->cur.active) return 0;
+    if (hd) *hd = s->cur.hd;
+    if (strong) *strong = s->cur.strong;
+    if (weak) *weak = s->cur.weak;
     return 1;
 }

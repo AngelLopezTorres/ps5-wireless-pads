@@ -29,9 +29,11 @@
 
 > [!NOTE]
 > **ps5-wireless-pads is a fork of [PadBridge PS5](https://github.com/X-F1REBALL-X/PadBridge-PS5)** by
-> X-F1REBALL-X, itself based on **AnyPad-PS5** by sinfiltros. All the Bluetooth, pairing and controller work
-> comes from those projects. This fork adds rest-mode survival and hot replacement (see
-> [What's new](#whats-new-in-this-fork)). On the console the payload still calls itself **PadBridge**.
+> X-F1REBALL-X, itself based on **AnyPad-PS5** by sinfiltros. All the base Bluetooth, pairing and controller work
+> comes from those projects. This fork adds Nintendo Switch 2 Pro Controller support, in-game PS5/PS4 vibration
+> forwarding (with native HD Rumble 2 on the Switch 2 Pro Controller), rest-mode survival, hot replacement, and
+> firmware 13.60 compatibility (see [What's new](#whats-new-in-this-fork)). On the console the payload still calls
+> itself **PadBridge**.
 
 ## What it does
 
@@ -60,25 +62,25 @@ as a **virtual DualSense**.
 
 | Change | Before (PadBridge 0.1.9-beta) | Now |
 |---|---|---|
-| **Rest mode** | The payload exited when the console went to sleep, so it had to be loaded again. | It **pauses** before sleep (controllers disconnect, Bluetooth and the menu are released) and **resumes by itself** a few seconds after waking. Paired controllers reconnect. |
+| **Switch 2 Pro Controller** | Not supported. | Full Bluetooth LE support (`057e:2069`) with custom GATT handshake, battery/motion, web SVG, and native **HD Rumble 2** (verified on PS5 firmware 13.60). |
+| **In-game vibration** | Web UI test pulse only; games could not vibrate bridged pads. | Forwards native **PS5 DualSense haptics** (`libSceAvcap2`, stereo `float32` @ 1500 Hz) and **PS4 classic rumble** (`scePadVirtualDeviceGetRemoteSetting`). The Switch 2 Pro Controller receives paced ~14 ms stereo dual-band (LF + HF) 3-subframe HD Rumble 2 packets; other rumble-capable controllers receive classic dual-motor intensities. |
+| **Rest mode** | The payload exited when the console went to sleep, so it had to be loaded again. | It **pauses** before sleep (controllers disconnect, Bluetooth and the menu are released) and **resumes by itself** a few seconds after waking. Paired controllers reconnect (verified on PS5 firmware 13.60). |
 | **Loading a new copy** | Refused with *"already running"*. | The new copy checks that the running process really is PadBridge, asks it to stop (SIGTERM), waits up to 5 s and takes its place. **Updating is just sending the ELF again.** |
+| **Firmware 13.60** | Hard-linked `libSceAppInstUtil`. | Resolves `libSceAppInstUtil` dynamically so the payload runs cleanly on firmware 13.60. |
 | **Signals** | `signal()` | `sigaction()` for TERM, INT and HUP, SIGPIPE ignored. |
 
-The rest-mode and takeover logic is covered by host unit tests (`tests/test_suspend.c`, `tests/test_lock.c`).
-The design follows patterns from [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus).
-
-> [!WARNING]
-> These two features have been **tested on the host only, not yet on a real console.** Whether the console's
-> Bluetooth chip is available again right after waking is still to be confirmed on hardware. Reports are very
-> welcome.
+The rest-mode, takeover, Switch 2 LE, and haptic DSP logic are covered by host unit tests (`tests/test_suspend.c`,
+`tests/test_lock.c`, `tests/test_le.c`, `tests/test_haptics.c`, `tests/test_profiles.c`).
+The rest-mode and takeover design follows patterns from [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus).
 
 ## Controllers
 
 | Status | Controller |
 |---|---|
+| ✅ Tested on a real PS5 (firmware 13.60) | **Nintendo Switch 2 Pro Controller** over Bluetooth LE (`057e:2069`), including PS5 native HD Rumble 2 |
 | ✅ Tested on a real PS5 (upstream, firmware 10.20) | **Xbox Series X\|S** over Bluetooth LE (`045e:0b13`) |
 | ✅ Tested on a real PS5 (upstream, firmware 10.20) | **DualShock 4 v1 / v2** (`054c:05c4`, `054c:09cc`) |
-| 🧪 Supported in code, not tested on a console yet | **Switch Pro**, **Switch 2 Pro** (Bluetooth LE) and Switch Online pads, other Xbox One / Elite / Adaptive models, DualSense, 8BitDo, GameSir |
+| 🧪 Supported in code, not tested on a console yet | **Switch Pro** and Switch Online pads, other Xbox One / Elite / Adaptive models, DualSense, 8BitDo, GameSir |
 | 🧪 Generic profile | Any Bluetooth HID gamepad, read from its HID descriptor and adjustable with a `.map` file |
 
 Not supported: Xbox One controllers **without** Bluetooth (models 1537 / 1697, they use Microsoft's proprietary
@@ -98,7 +100,8 @@ The payload has no firmware-specific offsets of its own; the kernel offsets come
 | 9.00 – 12.40 | [Y2JB / P2JB](https://github.com/matem6/P2JB-Y2JB-Porting) |
 
 > [!IMPORTANT]
-> Upstream testing was done on firmware **10.20**. This fork has **not been confirmed on 13.60 yet.**
+> Upstream testing was done on firmware **10.20**. This fork (`0.3.0-beta`) has been verified on firmware
+> **13.60** (Switch 2 Pro Controller over BLE, native PS5 HD Rumble 2, and rest mode).
 
 ## Quick start
 
@@ -227,10 +230,10 @@ The web page (`web/index.html`) and the icon are embedded in the ELF; `make` reg
 
 ## Known limits
 
-- **In-game vibration:** PS5 native game haptics (via `libSceAvcap2`) and PS4 game rumble (via `scePadVirtualDeviceGetRemoteSetting`) are forwarded to controllers with rumble output; adaptive triggers and controller audio/headphone jack are not forwarded.
+- **In-game vibration:** Native PS5 DualSense haptics (`libSceAvcap2`) and PS4 game rumble (`scePadVirtualDeviceGetRemoteSetting`) are forwarded — with full stereo dual-band HD Rumble 2 on the Switch 2 Pro Controller (`057e:2069`) and classic dual-motor rumble on other rumble-capable controllers. Adaptive triggers and controller audio/headphone jack are not forwarded.
 - Joy-Con are not combined into a single controller.
 - Up to four bridged controllers.
-- Controllers marked 🧪 and the rest-mode feature still need confirmation on real hardware.
+- Controllers marked 🧪 still need confirmation on real hardware.
 
 ## Contributing and reports
 
