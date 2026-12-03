@@ -9,7 +9,7 @@ the start-up notification, on the web page, and in the binary
 
 - Nintendo Switch 2 Pro Controller (`057e:2069`) over Bluetooth LE: custom 128-bit GATT discovery, pairing/handshake, common (`0x05`) and native (`0x09`) input reports, battery/motion, HD rumble output, web controller SVG, and Linux HCI test harness (`tools/linux_test.c`). Verified on PS5 firmware 13.60.
 - In-game vibration forwarding:
-  - Native PS5 games: captures DualSense haptic PCM streams via `libSceAvcap2.sprx` (`sceAvcap2OpenHaptic` / `sceAvcap2ReadHaptic`) and converts them to controller rumble (`src/ps5_haptics.c`, `src/haptic_dsp.c`). Verified on PS5 firmware 13.60.
+  - Native PS5 games: captures DualSense haptic PCM streams via `libSceAvcap2.sprx` (`sceAvcap2OpenHaptic` / `sceAvcap2ReadHaptic`) and splits each chunk into 3 chronological stereo dual-band (LF + HF) sub-frames with dynamic frequency tracking (`src/ps5_haptics.c`, `src/haptic_dsp.c`) — driving the Switch 2 Pro Controller's independent left/right HD Rumble 2 actuators as well as classic dual-motor pads. Verified on PS5 firmware 13.60.
   - PS4 games: reads classic motor values via `scePadVirtualDeviceGetRemoteSetting`.
 - Firmware 13.60 compatibility: resolve `libSceAppInstUtil` dynamically in `src/ps5_apps.c` instead of hard-linking it.
 

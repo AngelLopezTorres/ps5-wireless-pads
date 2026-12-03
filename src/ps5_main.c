@@ -157,19 +157,23 @@ static int take_over(void)
 static char g_slot_name[HOST_MAX_PADS][48];
 
 /* Per-slot game rumble state: combines PS5 native DualSense haptics
- * (libSceAvcap2) and PS4 classic rumble (scePadVirtualDeviceGetRemoteSetting). */
+ * (libSceAvcap2, full stereo dual-band HD Rumble 2) and PS4 classic rumble
+ * (scePadVirtualDeviceGetRemoteSetting). */
 typedef struct {
-    uint8_t strong, weak;
-    uint8_t ps4_strong, ps4_weak;
-    long    remote_at;
-    long    sent_at;
-    int     active;
+    uint8_t  strong, weak;
+    uint8_t  ps4_strong, ps4_weak;
+    uint32_t last_hd_seq;
+    long     remote_at;
+    long     sent_at;
+    int      active;
+    int      was_hd;
 } rumble_state;
 
 static rumble_state g_rumble[HOST_MAX_PADS];
 
 #define T_REMOTE_MS       16
 #define T_RUMBLE_SEND_MS  16
+#define T_HAPTIC_SEND_MS  12
 #define RUMBLE_DELTA      8
 
 static void rumble_poll(long now)
@@ -185,9 +189,10 @@ static void rumble_poll(long now)
 
     for (i = 0; i < HOST_MAX_PADS; i++) {
         rumble_state *rs = &g_rumble[i];
+        pad_hd_frame hd;
         uint8_t h_strong = 0, h_weak = 0;
-        uint8_t strong, weak;
-        int on, ds, dw;
+        uint32_t hd_seq = 0;
+        int has_hd;
 
         if (!vpad_live(i)) {
             memset(rs, 0, sizeof *rs);
@@ -201,20 +206,38 @@ static void rumble_poll(long now)
                 rs->ps4_weak = buf[4];
             }
         }
-        haptics_get(vpad_user(i), now, &h_strong, &h_weak);
-        strong = rs->ps4_strong > h_strong ? rs->ps4_strong : h_strong;
-        weak = rs->ps4_weak > h_weak ? rs->ps4_weak : h_weak;
-        on = (strong | weak) != 0;
 
-        ds = strong > rs->strong ? strong - rs->strong : rs->strong - strong;
-        dw = weak > rs->weak ? weak - rs->weak : rs->weak - weak;
-        if (on != rs->active || ((ds >= RUMBLE_DELTA || dw >= RUMBLE_DELTA) &&
-                                 now - rs->sent_at >= T_RUMBLE_SEND_MS)) {
-            host_set_rumble(g_host, i, strong, weak);
-            rs->strong = strong;
-            rs->weak = weak;
-            rs->active = on;
-            rs->sent_at = now;
+        has_hd = haptics_get(vpad_user(i), now, &hd, &h_strong, &h_weak, &hd_seq);
+        if (has_hd && host_has_hd_rumble(g_host, i)) {
+            /* Switch 2 Pro Controller: push every fresh 3-subframe stereo
+             * dual-band HD Rumble 2 packet cleanly to the pad. */
+            if (!rs->active || !rs->was_hd ||
+                (hd_seq != rs->last_hd_seq && now - rs->sent_at >= T_HAPTIC_SEND_MS)) {
+                host_set_haptics(g_host, i, h_strong, h_weak, &hd);
+                rs->strong = h_strong;
+                rs->weak = h_weak;
+                rs->last_hd_seq = hd_seq;
+                rs->active = 1;
+                rs->was_hd = 1;
+                rs->sent_at = now;
+            }
+        } else {
+            uint8_t strong = rs->ps4_strong > h_strong ? rs->ps4_strong : h_strong;
+            uint8_t weak = rs->ps4_weak > h_weak ? rs->ps4_weak : h_weak;
+            int on = (strong | weak) != 0;
+            int ds = strong > rs->strong ? strong - rs->strong : rs->strong - strong;
+            int dw = weak > rs->weak ? weak - rs->weak : rs->weak - weak;
+
+            if (on != rs->active || rs->was_hd ||
+                ((ds >= RUMBLE_DELTA || dw >= RUMBLE_DELTA) &&
+                 now - rs->sent_at >= T_RUMBLE_SEND_MS)) {
+                host_set_rumble(g_host, i, strong, weak);
+                rs->strong = strong;
+                rs->weak = weak;
+                rs->active = on;
+                rs->was_hd = 0;
+                rs->sent_at = now;
+            }
         }
     }
 }

@@ -122,7 +122,7 @@ static int test_pairing_seed(int drop_every, unsigned seed, int quiet)
 
     /* Rumble and light bar reach the pad, with a CRC it accepts. */
     {
-        pad_output o = { 200, 100, 1, 2, 3, 1, 0 };
+        pad_output o = { .strong = 200, .weak = 100, .r = 1, .g = 2, .b = 3, .player = 1 };
         CHECK(host_set_output(h, s.slot, &o));
         n = sim_last_output(sim, out, sizeof out);
         CHECK(n == 79);

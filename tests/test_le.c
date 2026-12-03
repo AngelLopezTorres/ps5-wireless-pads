@@ -114,7 +114,7 @@ static void test_xbox_sc(void)
     CHECK(host_paired_count(h) == 1);
 
     {
-        pad_output o = { 255, 51, 0, 0, 0, 1, 0 };
+        pad_output o = { .strong = 255, .weak = 51, .player = 1 };
         CHECK(host_set_output(h, s.slot, &o));
         CHECK(sim_le_outputs(sim) == 1);
         CHECK(sim_le_last_output(sim, out, sizeof out) == 8);

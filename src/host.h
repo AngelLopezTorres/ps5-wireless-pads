@@ -53,6 +53,15 @@ int  host_set_output(host_t *h, int slot, const pad_output *out);
  * and yielding to an active web test pulse. Returns 0 if not sent. */
 int  host_set_rumble(host_t *h, int slot, uint8_t strong, uint8_t weak);
 
+/* Returns 1 if the ready pad in `slot` supports stereo dual-band HD Rumble 2
+ * (Nintendo Switch 2 Pro Controller). */
+int  host_has_hd_rumble(const host_t *h, int slot);
+
+/* Updates rumble with optional stereo dual-band HD Rumble 2 sub-frames (`hd`
+ * is applied only on pads where host_has_hd_rumble() is true). */
+int  host_set_haptics(host_t *h, int slot, uint8_t strong, uint8_t weak,
+                      const pad_hd_frame *hd);
+
 /* Rumbles the pad in `slot` for `ms` (100..2000) and stops it: a test from
  * the web page. Lights are left as they are. Returns 0 if the slot has no
  * connected pad or the pad takes no output. */

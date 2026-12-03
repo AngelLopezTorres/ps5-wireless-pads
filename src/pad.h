@@ -42,6 +42,20 @@ typedef struct {
     uint8_t  battery_pct, charging;
 } pad_state;
 
+/* One dual-band LRA sample for HD Rumble 2 (Switch 2 Pro Controller). */
+typedef struct {
+    uint16_t lf_freq;               /* low-band frequency in Hz (41..640) */
+    uint16_t lf_amp;                /* low-band amplitude (0..1023) */
+    uint16_t hf_freq;               /* high-band frequency in Hz (41..640) */
+    uint16_t hf_amp;                /* high-band amplitude (0..1023) */
+} pad_hd_sample;
+
+/* Three chronological stereo sub-frames derived from a PS5 haptic PCM chunk. */
+typedef struct {
+    pad_hd_sample left[3];
+    pad_hd_sample right[3];
+} pad_hd_frame;
+
 /* What the console asks of the controller. */
 typedef struct {
     uint8_t strong, weak;           /* rumble motors, 0..255 */
@@ -50,6 +64,8 @@ typedef struct {
     uint8_t pulse_10ms;             /* > 0: a rumble that ends by itself after
                                        this many 10 ms (test pulse); 0: until
                                        the next report */
+    uint8_t      has_hd;            /* 1: hd carries stereo dual-band sub-frames */
+    pad_hd_frame hd;
 } pad_output;
 
 typedef struct {

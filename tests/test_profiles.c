@@ -60,7 +60,7 @@ static void test_ds5(void)
     const pad_profile *p = profile_find(0x054C, 0x0CE6);
     unsigned char r[78];
     unsigned char out[128];
-    pad_output o = { 10, 20, 0x11, 0x22, 0x33, 2, 0 };
+    pad_output o = { .strong = 10, .weak = 20, .r = 0x11, .g = 0x22, .b = 0x33, .player = 2 };
     pad_state st;
     int n;
 
@@ -142,7 +142,7 @@ static void test_xbox(void)
     unsigned char ctx[PROFILE_CTX_MAX];
     unsigned char r[17];
     unsigned char out[16];
-    pad_output o = { 255, 0, 0, 0, 0, 1, 0 };
+    pad_output o = { .strong = 255, .player = 1 };
     pad_state st;
 
     printf("Xbox report: every firmware layout, Series share button\n");
@@ -213,7 +213,7 @@ static void test_switch(void)
     const pad_profile *p = profile_find(0x057E, 0x2009);
     unsigned char r[49], out[64];
     unsigned char ctx[PROFILE_CTX_MAX];
-    pad_output o = { 0, 0, 0, 0, 0, 2, 0 };
+    pad_output o = { .player = 2 };
     pad_state st;
     int n, step;
 
@@ -265,7 +265,7 @@ static void test_switch2(void)
     const pad_profile *p = profile_find(0x057E, 0x2069);
     unsigned char r[64], out[64];
     unsigned char ctx[PROFILE_CTX_MAX];
-    pad_output o = { 200, 100, 0, 0, 0, 1, 0 };
+    pad_output o = { .strong = 200, .weak = 100, .player = 1 };
     pad_state st;
     int n;
 
@@ -332,7 +332,8 @@ static void test_switch2(void)
     r[0] = 0x01;
     CHECK(p->parse(ctx, r, 64, &st) == PARSE_NONE);
 
-    /* HD rumble output packet: channel 0x02, report 0x00, duplicated 16-byte blocks. */
+    /* HD rumble output packet: channel 0x02, report 0x00, duplicated 16-byte blocks
+     * in classic dual-motor fallback mode (has_hd == 0). */
     memset(ctx, 0, sizeof ctx);
     n = p->build_output(ctx, &o, out, sizeof out);
     CHECK(n == 34 && out[0] == 0x02 && out[1] == 0x00);
@@ -340,6 +341,34 @@ static void test_switch2(void)
     CHECK(memcmp(out + 3, out + 8, 5) == 0 && memcmp(out + 3, out + 13, 5) == 0);
     n = p->build_output(ctx, &o, out, sizeof out);
     CHECK(n == 34 && out[2] == 0x51);
+
+    /* Full HD Rumble 2 stereo dual-band mode (has_hd == 1): independent L/R
+     * actuators, 3 distinct sub-frames, exact Switch 2 frequency codes. */
+    {
+        pad_output hd_out = { 0 };
+        uint64_t s0_l = 0;
+        int i;
+
+        hd_out.has_hd = 1;
+        hd_out.hd.left[0]  = (pad_hd_sample){ 180, 0x200, 340, 0x100 };
+        hd_out.hd.left[1]  = (pad_hd_sample){ 160, 0x300, 320, 0x180 };
+        hd_out.hd.left[2]  = (pad_hd_sample){  90, 0x100, 480, 0x080 };
+        hd_out.hd.right[0] = (pad_hd_sample){ 145, 0x000, 320, 0x000 };
+        hd_out.hd.right[1] = (pad_hd_sample){ 145, 0x000, 320, 0x250 };
+        hd_out.hd.right[2] = (pad_hd_sample){ 145, 0x000, 320, 0x000 };
+
+        n = p->build_output(ctx, &hd_out, out, sizeof out);
+        CHECK(n == 34 && out[0] == 0x02 && out[1] == 0x00);
+        CHECK(out[2] == 0x52 && out[18] == 0x52);
+        CHECK(memcmp(out + 2, out + 18, 16) != 0);          /* stereo L != R */
+        CHECK(memcmp(out + 3, out + 8, 5) != 0);            /* sub-frames differ */
+        CHECK(memcmp(out + 3, out + 13, 5) != 0);
+        for (i = 0; i < 5; i++) s0_l |= (uint64_t)out[3 + i] << (8 * i);
+        CHECK((s0_l & 0x1FFu) == 0x112u);                   /* 180 Hz -> 0x112 */
+        CHECK(((s0_l >> 10) & 0x3FFu) == 0x200u);           /* lf_amp */
+        CHECK(((s0_l >> 20) & 0x1FFu) == 0x187u);           /* 340 Hz -> 0x187 */
+        CHECK(((s0_l >> 30) & 0x3FFu) == 0x100u);           /* hf_amp */
+    }
 }
 
 /* A typical Bluetooth gamepad descriptor: report 1 with X, Y, Z, Rz

@@ -646,6 +646,36 @@ static int switch2_parse(void *ctx, const uint8_t *r, int n, pad_state *st)
     return PARSE_OK;
 }
 
+/* Maps a frequency in Hz (41..649) to Switch 2 HD Rumble 2's 9-bit logarithmic
+ * code: round(log2(hz / 40.875885) * 128), max error <= 1 without libm.
+ * Matches SDL3 (180 Hz -> 0x112, 340 Hz -> 0x187) and LRA resonance (160/320 Hz). */
+static unsigned switch2_freq_code(unsigned hz)
+{
+    static const uint8_t k_log2_16[17] = {
+        0, 11, 22, 32, 41, 50, 59, 67, 75, 82, 90, 97, 103, 110, 116, 122, 128,
+    };
+    unsigned v, octv = 0, rem, pos, idx, frac, code;
+
+    if (hz <= 41u) return 0u;
+    v = hz * 1000u;
+    while (v >= 81752u && octv < 4u) {
+        v >>= 1;
+        octv++;
+    }
+    if (octv >= 4u) return 0x1FFu;
+    rem = v > 40876u ? v - 40876u : 0u;
+    pos = (rem * 4096u) / 40876u;
+    idx = pos >> 8;
+    frac = pos & 0xFFu;
+    if (idx >= 16u) {
+        idx = 15u;
+        frac = 256u;
+    }
+    code = octv * 128u + k_log2_16[idx]
+         + ((unsigned)(k_log2_16[idx + 1] - k_log2_16[idx]) * frac + 128u) / 256u;
+    return code > 0x1FFu ? 0x1FFu : code;
+}
+
 static void switch2_vib_sample(uint8_t out[5], unsigned lf_freq, unsigned lf_amp,
                                unsigned hf_freq, unsigned hf_amp)
 {
@@ -661,26 +691,46 @@ static void switch2_vib_sample(uint8_t out[5], unsigned lf_freq, unsigned lf_amp
 static int switch2_output(void *ctx, const pad_output *o, uint8_t *b, int max)
 {
     switch_ctx *c = ctx;
-    uint8_t sample[5];
-    unsigned mag = (unsigned)o->strong + (unsigned)o->weak / 2u;
-    unsigned lf_amp;
     uint8_t hdr;
+    int s;
 
     if (max < 34) return 0;
-    if (mag > 255) mag = 255;
-    lf_amp = mag ? (mag * 0x300u) / 255u : 0u;
-    switch2_vib_sample(sample, 0x0E1u, lf_amp, 0x1E1u, 0u);
     hdr = (uint8_t)(0x50u | (c->counter++ & 0x0Fu));
-
     b[0] = 0x02;                                    /* Switch 2 output/rumble channel */
     b[1] = 0x00;                                    /* BLE vibration report id */
-    /* Left motor block: header + 3 identical sub-frames. */
-    b[2] = hdr;
-    memcpy(b + 3, sample, 5);
-    memcpy(b + 8, sample, 5);
-    memcpy(b + 13, sample, 5);
-    /* Right motor block: duplicated for both linear actuators. */
-    memcpy(b + 18, b + 2, 16);
+
+    if (o->has_hd) {
+        /* Full HD Rumble 2: independent left/right stereo actuators, 3 chronological
+         * sub-frames per block, dual-band LF + HF frequency & amplitude synthesis. */
+        b[2] = hdr;
+        b[18] = hdr;
+        for (s = 0; s < 3; s++) {
+            const pad_hd_sample *ls = &o->hd.left[s];
+            const pad_hd_sample *rs = &o->hd.right[s];
+            switch2_vib_sample(b + 3 + 5 * s,
+                               switch2_freq_code(ls->lf_freq), ls->lf_amp,
+                               switch2_freq_code(ls->hf_freq), ls->hf_amp);
+            switch2_vib_sample(b + 19 + 5 * s,
+                               switch2_freq_code(rs->lf_freq), rs->lf_amp,
+                               switch2_freq_code(rs->hf_freq), rs->hf_amp);
+        }
+        return 34;
+    }
+
+    /* Classic dual-motor fallback (PS4 games & web rumble test): map strong to
+     * resonant LF (160 Hz) and weak to resonant HF (320 Hz) on both actuators. */
+    {
+        uint8_t sample[5];
+        unsigned lf_amp = o->strong ? ((unsigned)o->strong * 0x360u) / 255u : 0u;
+        unsigned hf_amp = o->weak ? ((unsigned)o->weak * 0x2E0u) / 255u : 0u;
+        switch2_vib_sample(sample, switch2_freq_code(160u), lf_amp,
+                           switch2_freq_code(320u), hf_amp);
+        b[2] = hdr;
+        memcpy(b + 3, sample, 5);
+        memcpy(b + 8, sample, 5);
+        memcpy(b + 13, sample, 5);
+        memcpy(b + 18, b + 2, 16);
+    }
     return 34;
 }
 
@@ -693,7 +743,7 @@ static const pad_profile k_profiles[] = {
     { "DualSense",    IDS(ds5_ids),     ds5_parse,     ds5_output,     ds5_init,     1,  0, NULL },
     { "Xbox",         IDS(xbox_ids),    xbox_parse,    xbox_output,    NULL,         0,  0, xbox_setup },
     { "Switch Pro",   IDS(switch_ids),  switch_parse,  NULL,           switch_init,  1,  0, NULL },
-    { "Switch Pro 2", IDS(switch2_ids), switch2_parse, switch2_output, NULL,         0, 20, NULL },
+    { "Switch Pro 2", IDS(switch2_ids), switch2_parse, switch2_output, NULL,         0, 15, NULL },
 };
 
 const pad_profile *profile_find(uint16_t vid, uint16_t pid)

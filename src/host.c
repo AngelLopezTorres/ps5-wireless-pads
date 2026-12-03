@@ -8,10 +8,10 @@
 #include <string.h>
 
 static const pad_output k_player_colours[HOST_MAX_PADS] = {
-    { 0, 0, 0x00, 0x00, 0x40, 1, 0 },      /* blue */
-    { 0, 0, 0x40, 0x00, 0x00, 2, 0 },      /* red */
-    { 0, 0, 0x00, 0x40, 0x00, 3, 0 },      /* green */
-    { 0, 0, 0x20, 0x00, 0x20, 4, 0 },      /* pink */
+    { .b = 0x40, .player = 1 },             /* blue */
+    { .r = 0x40, .player = 2 },             /* red */
+    { .g = 0x40, .player = 3 },             /* green */
+    { .r = 0x20, .b = 0x20, .player = 4 },  /* pink */
 };
 
 
@@ -1224,7 +1224,7 @@ static void link_step(host_t *h, link_t *l, long now)
     }
 
     init_tick(h, l, now);
-    if (l->prof->rumble_refresh_ms && (l->out.strong || l->out.weak) &&
+    if (l->prof->rumble_refresh_ms && (l->out.strong || l->out.weak || l->out.has_hd) &&
         now - l->t_out >= l->prof->rumble_refresh_ms)
         send_output(h, l);
 }
@@ -1278,6 +1278,7 @@ void host_poll(host_t *h, int timeout_ms)
             link_t *l = &h->links[i];
             l->rumble_until = 0;
             l->out.strong = l->out.weak = 0;
+            l->out.has_hd = 0;
             send_output(h, l);
         }
         if (h->links[i].used && h->links[i].pairing && !h->links[i].ready &&
@@ -1326,7 +1327,22 @@ int host_set_output(host_t *h, int slot, const pad_output *out)
     return send_output(h, l);
 }
 
+int host_has_hd_rumble(const host_t *h, int slot)
+{
+    const link_t *l;
+
+    if (!h || slot < 0 || slot >= HOST_MAX_PADS) return 0;
+    l = &h->links[slot];
+    return l->used && l->ready && l->vid == 0x057E && l->pid == 0x2069;
+}
+
 int host_set_rumble(host_t *h, int slot, uint8_t strong, uint8_t weak)
+{
+    return host_set_haptics(h, slot, strong, weak, NULL);
+}
+
+int host_set_haptics(host_t *h, int slot, uint8_t strong, uint8_t weak,
+                     const pad_hd_frame *hd)
 {
     link_t *l;
 
@@ -1336,6 +1352,12 @@ int host_set_rumble(host_t *h, int slot, uint8_t strong, uint8_t weak)
     l->out.strong = strong;
     l->out.weak = weak;
     l->out.pulse_10ms = 0;
+    if (hd && host_has_hd_rumble(h, slot)) {
+        l->out.has_hd = 1;
+        l->out.hd = *hd;
+    } else {
+        l->out.has_hd = 0;
+    }
     return send_output(h, l);
 }
 
@@ -1350,6 +1372,7 @@ int host_rumble_pulse(host_t *h, int slot, int ms)
     if (ms > 2000) ms = 2000;
     l->out.strong = 200;
     l->out.weak = 200;
+    l->out.has_hd = 0;
     l->out.pulse_10ms = (uint8_t)(ms / 10 + 5);     /* the stop report ends it first */
     if (!send_output(h, l)) {
         l->out.strong = l->out.weak = 0;
